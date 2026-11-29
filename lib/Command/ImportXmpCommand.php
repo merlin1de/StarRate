@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace OCA\StarRate\Command;
 
 use OCA\StarRate\Service\ExifService;
+use OCA\StarRate\Service\SidecarService;
 use OCA\StarRate\Service\TagService;
+use OCA\StarRate\Service\XmpStore;
+use OCA\StarRate\Service\XmpStoreResolver;
 use OCP\Files\File;
 use OCP\Files\Folder;
 use OCP\Files\IRootFolder;
@@ -19,8 +22,10 @@ use Symfony\Component\Console\Output\OutputInterface;
 /**
  * occ starrate:import-xmp <nc-path> [--user=<uid>] [--dry-run] [--overwrite] [--recursive]
  *
- * Liest xmp:Rating, xmp:Label und xmpDM:pick aus JPEG-Dateien und schreibt sie
- * in die StarRate Collaborative Tags-Datenbank.
+ * Liest xmp:Rating, xmp:Label und xmpDM:pick aus JPEG-Dateien (eingebettetes XMP)
+ * und aus den XMP-Sidecars von RAW-Dateien (DSC_0001.NEF → DSC_0001.xmp, DNG
+ * ausgenommen — siehe SidecarService) und schreibt sie in die StarRate
+ * Collaborative Tags-Datenbank.
  *
  * Typischer Anwendungsfall: einmaliger Import einer bestehenden
  * Lightroom/digiKam-Bibliothek in StarRate.
@@ -28,18 +33,31 @@ use Symfony\Component\Console\Output\OutputInterface;
 class ImportXmpCommand extends Command
 {
     public function __construct(
-        private readonly IRootFolder $rootFolder,
-        private readonly ExifService $exifService,
-        private readonly TagService  $tagService,
+        private readonly IRootFolder    $rootFolder,
+        private readonly ExifService    $exifService,
+        private readonly TagService     $tagService,
+        private readonly SidecarService $sidecarService,
     ) {
         parent::__construct();
+    }
+
+    /**
+     * JPEG → eingebettetes XMP, RAW → Sidecar, sonst null. Bewusst unabhängig von
+     * den GUI-Schaltern (XmpStoreResolver): der Import wird ausdrücklich aufgerufen.
+     */
+    private function storeFor(File $file): ?XmpStore
+    {
+        if (in_array($file->getMimeType(), XmpStoreResolver::JPEG_MIME, true)) {
+            return $this->exifService;
+        }
+        return SidecarService::hasSidecar($file) ? $this->sidecarService : null;
     }
 
     protected function configure(): void
     {
         $this
             ->setName('starrate:import-xmp')
-            ->setDescription('Import XMP ratings from JPEG files into StarRate')
+            ->setDescription('Import XMP ratings from JPEG files and RAW sidecars into StarRate')
             ->addArgument(
                 'nc-path',
                 InputArgument::REQUIRED,
@@ -97,18 +115,18 @@ class ImportXmpCommand extends Command
             $output->writeln('<comment>[dry-run] No changes will be written.</comment>');
         }
 
-        $counters = ['imported' => 0, 'skipped' => 0, 'noXmp' => 0, 'errors' => 0, 'nonJpeg' => 0];
+        $counters = ['imported' => 0, 'skipped' => 0, 'noXmp' => 0, 'errors' => 0, 'unsupported' => 0];
 
         $basePath = $userFolder->getPath();
         $this->processFolder($node, $basePath, $output, $dryRun, $overwrite, $recursive, $counters);
 
         $output->writeln(sprintf(
-            '%s<comment>Done:</comment> %d imported, %d skipped (already rated), %d without XMP, %d non-JPEG, %d errors.',
+            '%s<comment>Done:</comment> %d imported, %d skipped (already rated), %d without XMP, %d unsupported, %d errors.',
             $dryRun ? '[dry-run] ' : '',
             $counters['imported'],
             $counters['skipped'],
             $counters['noXmp'],
-            $counters['nonJpeg'],
+            $counters['unsupported'],
             $counters['errors']
         ));
 
@@ -130,7 +148,11 @@ class ImportXmpCommand extends Command
         array           &$counters,
     ): void {
         $items     = $folder->getDirectoryListing();
-        $files     = array_filter($items, fn($n) => $n instanceof File);
+        // Sidecars selbst sind keine Bilder — sie werden über ihre RAW gelesen
+        $files     = array_filter(
+            $items,
+            fn($n) => $n instanceof File && strtolower(pathinfo($n->getName(), PATHINFO_EXTENSION)) !== 'xmp'
+        );
         $subDirs   = $recursive ? array_filter($items, fn($n) => $n instanceof Folder) : [];
 
         $total       = count($files);
@@ -145,14 +167,14 @@ class ImportXmpCommand extends Command
                 $output->writeln(sprintf('  [%d/%d] ...', $processed, $total));
             }
 
-            $mime = $file->getMimeType();
-            if (!in_array($mime, ['image/jpeg', 'image/jpg'], true)) {
-                $counters['nonJpeg']++;
+            $store = $this->storeFor($file);
+            if ($store === null) {
+                $counters['unsupported']++;
                 continue;
             }
 
             try {
-                $xmp = $this->exifService->readMetadata($file);
+                $xmp = $store->readMetadata($file);
 
                 if ($xmp['rating'] === 0 && $xmp['label'] === null && $xmp['pick'] === 'none') {
                     $counters['noXmp']++;
