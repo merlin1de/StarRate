@@ -57,6 +57,7 @@ Rate in Nextcloud → open in Lightroom → stars are already there.
 | 📝 XMP metadata | Ratings written directly into JPEG (APP1 segment) |
 | 📷 Camera RAW | Opt-in (*Settings → Show camera RAWs*): NEF, CR2, CR3, ARW, DNG, PEF, ORF, RW2, RAF in grid, loupe and guest galleries. The preview is the JPEG the camera embeds (no demosaicing, no extra server packages); ratings go into an XMP sidecar. If the [Camera RAW Previews](https://apps.nextcloud.com/apps/camerarawpreviews) app is enabled, StarRate uses its previews instead |
 | 📥 XMP import | `occ starrate:import-xmp` — import existing ratings from Lightroom, digiKam, etc. |
+| 🔁 XMP export | `occ starrate:export-xmp` — write StarRate ratings back into JPEG XMP and RAW sidecars |
 | 💬 Comments | Per-photo notes in loupe view — owner and guests can comment |
 | 📤 Export | CSV download or clipboard copy of ratings and metadata |
 | ⬇️ Download | Original images — a single shot from the loupe or the whole selection as a ZIP; for logged-in users and, per share, for guests |
