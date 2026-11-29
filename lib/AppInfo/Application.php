@@ -35,9 +35,9 @@ class Application extends App implements IBootstrap
         // XMP-Sidecars folgen ihrer RAW (Löschen / Umbenennen / Verschieben)
         $context->registerEventListener(NodeDeletedEvent::class, RawSidecarListener::class);
         $context->registerEventListener(NodeRenamedEvent::class, RawSidecarListener::class);
-        // RAW-Vorschauen (NEF & Co.) aus dem eingebetteten Kamera-JPEG
         // Gesammelte Benachrichtigungen über Gast-Bewertungen
         $context->registerNotifierService(Notifier::class);
+        // RAW-Vorschauen (NEF & Co.) aus dem eingebetteten Kamera-JPEG
         $context->registerPreviewProvider(RawPreviewProvider::class, RawPreviewProvider::MIME_REGEX);
         self::registerRawMimeTypes();
     }

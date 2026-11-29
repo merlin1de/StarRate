@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace OCA\StarRate\Tests\Unit\Service;
 
 use OCA\StarRate\Service\ExifService;
+use OCA\StarRate\Service\GuestActivityNotifier;
 use OCA\StarRate\Service\NameSorter;
 use OCA\StarRate\Service\ShareService;
 use OCA\StarRate\Service\SidecarService;
@@ -35,6 +36,8 @@ class ShareServiceTest extends TestCase
     private IRootFolder $rootFolder;
     /** @var IDBConnection&MockObject */
     private IDBConnection $db;
+    /** @var GuestActivityNotifier&MockObject */
+    private GuestActivityNotifier $guestActivity;
 
     private const OWNER_ID     = 'photographer1';
     private const SAMPLE_TOKEN = 'AbCdEfGh12345678AbCdEfGh';
@@ -45,6 +48,7 @@ class ShareServiceTest extends TestCase
         $this->rootFolder   = $this->createMock(IRootFolder::class);
         $this->secureRandom = $this->createMock(ISecureRandom::class);
         $this->db           = $this->createMock(IDBConnection::class);
+        $this->guestActivity = $this->createMock(GuestActivityNotifier::class);
 
         // Default: getUserFolder returns a Folder that finds nothing
         $emptyFolder = $this->createMock(Folder::class);
@@ -63,6 +67,7 @@ class ShareServiceTest extends TestCase
             $this->createMock(UserSettings::class),
             $this->createMock(XmpStoreResolver::class),
             $this->nameSorter(),
+            $this->guestActivity,
         );
     }
 
@@ -830,6 +835,7 @@ class ShareServiceTest extends TestCase
             $userSettings,
             new XmpStoreResolver($exif, $this->createMock(SidecarService::class)),
             $this->nameSorter(),
+            $this->guestActivity,
         );
     }
 
@@ -977,6 +983,7 @@ class ShareServiceTest extends TestCase
             $userSettings,
             $this->createMock(XmpStoreResolver::class),
             $this->nameSorter(),
+            $this->guestActivity,
         );
     }
 
@@ -1002,6 +1009,7 @@ class ShareServiceTest extends TestCase
             $userSettings,
             new XmpStoreResolver($exif, $sidecar ?? $this->createMock(SidecarService::class)),
             $this->nameSorter(),
+            $this->guestActivity,
         );
     }
 
@@ -1079,6 +1087,28 @@ class ShareServiceTest extends TestCase
 
         $result = $this->service->saveGuestRating($share, 1, 3, null, null, '');
         $this->assertSame('Guest', $result['guest_name']);
+    }
+
+    public function testSaveGuestRatingRecordsActivityForNotification(): void
+    {
+        $share = ['token' => self::SAMPLE_TOKEN, 'owner_id' => self::OWNER_ID];
+        $this->config->method('getUserValue')->willReturn('[]');
+
+        $this->guestActivity->expects($this->once())
+            ->method('recordRating')
+            ->with($share, 42, 'Anna');
+
+        $this->service->saveGuestRating($share, 42, null, 'Red', null, 'Anna');
+    }
+
+    public function testSaveGuestRatingWithoutChangeRecordsNoActivity(): void
+    {
+        $share = ['token' => self::SAMPLE_TOKEN, 'owner_id' => self::OWNER_ID];
+        $this->config->method('getUserValue')->willReturn('[]');
+
+        $this->guestActivity->expects($this->never())->method('recordRating');
+
+        $this->service->saveGuestRating($share, 42, null, null, null, 'Anna');
     }
 
     public function testGetGuestLogReturnsEmpty(): void

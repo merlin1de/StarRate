@@ -4,14 +4,14 @@ declare(strict_types=1);
 
 namespace OCA\StarRate\Tests\Unit\Service;
 
+use OCA\StarRate\BackgroundJob\GuestActivityNotifyJob;
 use OCA\StarRate\Service\GuestActivityNotifier;
-use OCA\StarRate\Service\ShareService;
+use OCA\StarRate\Service\GuestActivityStore;
 use OCA\StarRate\Settings\UserSettings;
 use OCP\AppFramework\Utility\ITimeFactory;
-use OCP\IConfig;
+use OCP\BackgroundJob\IJobList;
 use OCP\Notification\IManager as INotificationManager;
 use OCP\Notification\INotification;
-use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 
@@ -21,13 +21,22 @@ class GuestActivityNotifierTest extends TestCase
     private const TOKEN = 'AbCdEfGh12345678AbCdEfGh';
     private const T0    = 1_800_000_000;
 
-    /** @var array<string,string> */
-    private array $userValues = [];
-    /** @var array<string,string> */
-    private array $appValues = [];
-    private array $log = [];
+    private const SHARE = [
+        'token'      => self::TOKEN,
+        'owner_id'   => self::OWNER,
+        'nc_path'    => '/Fotos/Shooting-2024',
+        'guest_name' => 'Jane',
+    ];
+
+    /** In-memory starrate_guest_activity: "token|guest|file" => [owner, last_at] */
+    private array $rows = [];
+    /** Scheduled jobs: json(argument) => run after */
+    private array $jobs = [];
+    private int $scheduleCalls = 0;
     private int $now = self::T0;
     private bool $enabled = true;
+    private ?array $share = self::SHARE;
+    private bool $storeFails = false;
     /** @var array<int,array> */
     private array $sent = [];
 
@@ -35,30 +44,43 @@ class GuestActivityNotifierTest extends TestCase
 
     protected function setUp(): void
     {
-        $config = $this->createMock(IConfig::class);
-        $config->method('getUserValue')->willReturnCallback(
-            fn($u, $a, $k, $d = '') => $this->userValues[$k] ?? $d
+        $store = $this->createMock(GuestActivityStore::class);
+        $store->method('touch')->willReturnCallback(
+            function (string $token, string $owner, string $guest, int $fileId, int $at): void {
+                if ($this->storeFails) {
+                    throw new \RuntimeException('no table');
+                }
+                $this->rows["{$token}|{$guest}|{$fileId}"] = [$owner, $at];
+            }
         );
-        $config->method('setUserValue')->willReturnCallback(
-            function ($u, $a, $k, $v): void { $this->userValues[$k] = $v; }
-        );
-        $config->method('getAppValue')->willReturnCallback(
-            fn($a, $k, $d = '') => $this->appValues[$k] ?? $d
-        );
-        $config->method('setAppValue')->willReturnCallback(
-            function ($a, $k, $v): void { $this->appValues[$k] = $v; }
-        );
+        $store->method('summary')->willReturnCallback(function (string $token, string $guest): ?array {
+            $mine = $this->rowsOf($token, $guest);
+            if ($mine === []) {
+                return null;
+            }
+            return [
+                'count'    => count($mine),
+                'last_at'  => max(array_column($mine, 1)),
+                'owner_id' => $mine[array_key_first($mine)][0],
+            ];
+        });
+        $store->method('deleteUpTo')->willReturnCallback(function (string $token, string $guest, int $lastAt): void {
+            foreach ($this->rowsOf($token, $guest) as $key => [, $at]) {
+                if ($at <= $lastAt) {
+                    unset($this->rows[$key]);
+                }
+            }
+        });
 
-        /** @var ShareService&MockObject $shares */
-        $shares = $this->createMock(ShareService::class);
-        $shares->method('getAllShareOwners')->willReturn([self::OWNER]);
-        $shares->method('getSharesByOwner')->willReturnCallback(fn() => [[
-            'token'      => self::TOKEN,
-            'nc_path'    => '/Fotos/Shooting-2024',
-            'guest_name' => 'Jane',
-            'created_at' => self::T0 - 86400,
-        ]]);
-        $shares->method('getRawGuestLog')->willReturnCallback(fn() => $this->log);
+        $jobList = $this->createMock(IJobList::class);
+        $jobList->method('has')->willReturnCallback(
+            fn($job, $arg) => $job === GuestActivityNotifyJob::class && isset($this->jobs[json_encode($arg)])
+        );
+        $jobList->method('scheduleAfter')->willReturnCallback(function (string $job, int $after, $arg): void {
+            $this->assertSame(GuestActivityNotifyJob::class, $job);
+            $this->scheduleCalls++;
+            $this->jobs[json_encode($arg)] = $after;
+        });
 
         $settings = $this->createMock(UserSettings::class);
         $settings->method('getSettings')->willReturnCallback(
@@ -89,100 +111,145 @@ class GuestActivityNotifierTest extends TestCase
         });
 
         $this->notifier = new GuestActivityNotifier(
-            $config, $shares, $settings, $manager, $time, $this->createMock(LoggerInterface::class)
+            $store, $jobList, $settings, $manager, $time, $this->createMock(LoggerInterface::class)
         );
     }
 
-    private function rate(int $fileId, int $ts, string $guest = 'Jane', array $fields = ['rating' => 3]): void
+    private function rowsOf(string $token, string $guest): array
     {
-        $this->log[] = array_merge(
-            ['file_id' => $fileId, 'rating' => null, 'color' => null, 'pick' => null],
-            $fields,
-            ['guest_name' => $guest, 'timestamp' => $ts]
+        return array_filter(
+            $this->rows,
+            fn(string $key) => str_starts_with($key, "{$token}|{$guest}|"),
+            ARRAY_FILTER_USE_KEY
         );
     }
 
-    public function testFirstRunSkipsHistory(): void
+    private function rate(int $fileId, int $at, string $guest = 'Jane'): void
     {
-        $this->rate(1, self::T0 - 3600);
-        $this->notifier->run();
-        $this->now += 3600;
-        $this->notifier->run();
+        $this->now = $at;
+        $this->notifier->recordRating(self::SHARE, $fileId, $guest);
+    }
+
+    /**
+     * Like cron: runs every due job once. A QueuedJob is removed from the list before it runs.
+     */
+    private function runDueJobs(int $at): void
+    {
+        $this->now = $at;
+        foreach ($this->jobs as $key => $after) {
+            if ($after > $at) {
+                continue;
+            }
+            unset($this->jobs[$key]);
+            $arg = json_decode($key, true);
+            $this->notifier->process($this->share, $arg['token'], $arg['guest']);
+        }
+    }
+
+    public function testNothingIsScheduledWithoutGuestActivity(): void
+    {
+        $this->runDueJobs(self::T0 + 86400);
+        $this->assertSame([], $this->jobs);
         $this->assertSame([], $this->sent);
     }
 
-    public function testGroupsDistinctFilesIntoOneNotificationAfterQuietPeriod(): void
+    public function testGroupsDistinctPicturesIntoOneNotificationAfterQuietPeriod(): void
     {
-        $this->notifier->run(); // initialise watermark
-
         for ($i = 1; $i <= 50; $i++) {
             $this->rate($i, self::T0 + $i);
         }
-        $this->rate(7, self::T0 + 60, 'Jane', ['color' => 'Red']); // same file again
-        $this->log[] = ['file_id' => 3, 'comment' => 'nice', 'guest_name' => 'Jane', 'timestamp' => self::T0 + 61];
+        $this->rate(7, self::T0 + 60);  // same picture again only bumps last_at
 
-        $this->now = self::T0 + 120;
-        $this->notifier->run();
+        $this->assertSame(1, $this->scheduleCalls, 'one job per guest, not one per rating');
+        $this->assertSame(
+            [json_encode(['token' => self::TOKEN, 'guest' => 'Jane']) => self::T0 + 1 + GuestActivityNotifier::QUIET_SECONDS],
+            $this->jobs
+        );
+
+        // Job fires 10 min after the first rating, but the guest was active 59 s later → reschedule
+        $this->runDueJobs(self::T0 + 1 + GuestActivityNotifier::QUIET_SECONDS);
         $this->assertSame([], $this->sent, 'still within quiet period');
+        $this->assertSame([self::T0 + 60 + GuestActivityNotifier::QUIET_SECONDS], array_values($this->jobs));
 
-        $this->now = self::T0 + 61 + GuestActivityNotifier::QUIET_SECONDS + 1;
-        $this->notifier->run();
+        $this->runDueJobs(self::T0 + 60 + GuestActivityNotifier::QUIET_SECONDS);
         $this->assertCount(1, $this->sent);
         $this->assertSame('Jane', $this->sent[0]['guest']);
         $this->assertSame(50, $this->sent[0]['count']);
         $this->assertSame('Shooting-2024', $this->sent[0]['folder']);
+        $this->assertSame('/Fotos/Shooting-2024', $this->sent[0]['path']);
 
-        // Nothing new → no repeat
-        $this->now += 3600;
-        $this->notifier->run();
-        $this->assertCount(1, $this->sent);
+        $this->assertSame([], $this->rows, 'reported rows are deleted');
+        $this->assertSame([], $this->jobs, 'nothing left to run');
     }
 
     public function testSeparateGuestsAndPlaceholderName(): void
     {
-        $this->notifier->run();
         $this->rate(1, self::T0 + 1, 'Gast');   // placeholder → share guest_name
         $this->rate(2, self::T0 + 2, 'Bob');
         $this->rate(3, self::T0 + 3, 'Bob');
+        $this->rate(4, self::T0 + 4, 'Jane');
 
-        $this->now = self::T0 + 10 + GuestActivityNotifier::QUIET_SECONDS;
-        $this->notifier->run();
+        $this->runDueJobs(self::T0 + 10 + GuestActivityNotifier::QUIET_SECONDS);
 
         $byGuest = array_column($this->sent, 'count', 'guest');
-        $this->assertSame(['Jane' => 1, 'Bob' => 2], $byGuest);
+        $this->assertSame(['Jane' => 2, 'Bob' => 2], $byGuest);
     }
 
-    public function testDisabledSettingDropsPending(): void
+    public function testUnknownGuestIsShownAsEmptyName(): void
     {
-        $this->notifier->run();
-        $this->rate(1, self::T0 + 1);
-        $this->enabled = false;
-        $this->now = self::T0 + 1 + GuestActivityNotifier::QUIET_SECONDS;
-        $this->notifier->run();
-        $this->enabled = true;
-        $this->now += 3600;
-        $this->notifier->run();
-        $this->assertSame([], $this->sent);
-    }
+        $share = self::SHARE;
+        $share['guest_name'] = null;
+        $this->notifier->recordRating($share, 1, 'Guest');
 
-    public function testCountSurvivesLogTrimming(): void
-    {
-        $this->notifier->run();
-        for ($i = 1; $i <= 30; $i++) {
-            $this->rate($i, self::T0 + $i);
-        }
-        $this->now = self::T0 + 40;
-        $this->notifier->run();
+        $this->assertArrayHasKey(self::TOKEN . '|' . GuestActivityStore::UNKNOWN_GUEST . '|1', $this->rows);
 
-        // Log gets trimmed, guest keeps going
-        $this->log = [];
-        for ($i = 31; $i <= 40; $i++) {
-            $this->rate($i, self::T0 + 40 + $i);
-        }
-        $this->now = self::T0 + 200 + GuestActivityNotifier::QUIET_SECONDS;
-        $this->notifier->run();
-
+        $this->runDueJobs(self::T0 + GuestActivityNotifier::QUIET_SECONDS);
         $this->assertCount(1, $this->sent);
-        $this->assertSame(40, $this->sent[0]['count']);
+        $this->assertSame('', $this->sent[0]['guest'], 'Notifier renders "Ein Gast"');
+    }
+
+    public function testNewRatingAfterNotificationStartsANewRound(): void
+    {
+        $this->rate(1, self::T0);
+        $this->runDueJobs(self::T0 + GuestActivityNotifier::QUIET_SECONDS);
+        $this->assertCount(1, $this->sent);
+
+        $this->rate(2, self::T0 + 3600);
+        $this->rate(3, self::T0 + 3601);
+        $this->runDueJobs(self::T0 + 3601 + GuestActivityNotifier::QUIET_SECONDS);
+
+        $this->assertCount(2, $this->sent);
+        $this->assertSame(2, $this->sent[1]['count']);
+    }
+
+    public function testDisabledSettingDropsRowsWithoutNotifying(): void
+    {
+        $this->enabled = false;
+        $this->rate(1, self::T0);
+        $this->runDueJobs(self::T0 + GuestActivityNotifier::QUIET_SECONDS);
+
+        $this->assertSame([], $this->sent);
+        $this->assertSame([], $this->rows);
+        $this->assertSame([], $this->jobs);
+    }
+
+    public function testDeletedShareDropsRowsWithoutNotifying(): void
+    {
+        $this->rate(1, self::T0);
+        $this->rate(2, self::T0 + 500);  // guest still active when the job fires …
+        $this->share = null;
+        $this->runDueJobs(self::T0 + GuestActivityNotifier::QUIET_SECONDS);  // … but a gone share is not rescheduled
+
+        $this->assertSame([], $this->sent);
+        $this->assertSame([], $this->rows);
+        $this->assertSame([], $this->jobs);
+    }
+
+    public function testRecordingErrorsDoNotBreakTheRating(): void
+    {
+        $this->storeFails = true;
+        $this->rate(1, self::T0);  // must not throw
+
+        $this->assertSame([], $this->jobs);
     }
 }

@@ -59,7 +59,7 @@
         </label>
       </div>
       <p v-if="form.notify_guest_activity" class="sr-settings__hint">
-        {{ t('starrate', 'Eine Sammelmeldung pro Gast, sobald er etwa 10 Minuten lang nichts mehr bewertet hat.') }}
+        {{ t('starrate', 'Eine Sammelmeldung pro Gast, sobald der Gast etwa 10 Minuten lang nichts mehr bewertet hat.') }}
       </p>
     </div>
 

@@ -72,7 +72,7 @@ Bilder mit 1–5 Sternen und Farb-Labels bewerten, Picks und Rejects per Tastatu
 - Selbstheilender XMP-Read beim Loupe-Open — extern bearbeitete Dateien (Lightroom, digiKam) synchronisieren ihre neuen Bewertungen beim nächsten Klick darauf, ohne manuellen `occ`-Lauf
 - Import bestehender XMP-Bewertungen aus Lightroom/digiKam via `occ starrate:import-xmp` (mit `--recursive` für ganze Ordnerbäume)
 - Kommentare zu einzelnen Bildern — für Kundenfeedback oder persönliche Notizen, optional in Gast-Galerien
-- Gast-Benachrichtigungen — eine Sammelmeldung pro Gast, sobald er fertig bewertet hat („Jane hat 50 Bilder bewertet"), abschaltbar
+- Gast-Benachrichtigungen — eine Sammelmeldung pro Gast, sobald der Gast fertig bewertet hat („Jane hat 50 Bilder bewertet"), abschaltbar
 - Bewertungsliste als CSV exportieren (Dateiname, Sterne, Farbe, Pick/Reject) — herunterladen oder in die Zwischenablage
 - Original-Bilder herunterladen — Einzelbild aus der Loupe oder die ganze Auswahl als ZIP; für eingeloggte User und, pro Share, für Gäste
 - Gast-Links für Kunden und Models (kein Nextcloud-Login nötig), mit optionalem Passwort, Ablaufdatum, Nachricht an den Gast und pro-Share-Berechtigungen (Bewerten / Pick / Download / Export / Kommentare / Rekursiv)
@@ -122,10 +122,6 @@ Bilder mit 1–5 Sternen und Farb-Labels bewerten, Picks und Rejects per Tastatu
         <database>pgsql</database>
         <nextcloud min-version="33" max-version="35"/>
     </dependencies>
-
-    <background-jobs>
-        <job>OCA\StarRate\BackgroundJob\GuestActivityNotifyJob</job>
-    </background-jobs>
 
     <repair-steps>
         <install>

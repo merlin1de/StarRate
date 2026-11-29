@@ -5,26 +5,35 @@ declare(strict_types=1);
 namespace OCA\StarRate\BackgroundJob;
 
 use OCA\StarRate\Service\GuestActivityNotifier;
+use OCA\StarRate\Service\ShareService;
 use OCP\AppFramework\Utility\ITimeFactory;
-use OCP\BackgroundJob\IJob;
-use OCP\BackgroundJob\TimedJob;
+use OCP\BackgroundJob\QueuedJob;
 
 /**
- * Alle 5 Minuten: gesammelte Gast-Bewertungen als eine Benachrichtigung pro Gast melden.
+ * Einmaliger Job pro Share + Gast, eingeplant bei der ersten Gast-Bewertung
+ * (GuestActivityNotifier::recordRating). Plant sich selbst neu, solange der Gast
+ * noch bewertet, und schickt danach eine Sammelmeldung.
  */
-class GuestActivityNotifyJob extends TimedJob
+class GuestActivityNotifyJob extends QueuedJob
 {
     public function __construct(
         ITimeFactory $time,
         private readonly GuestActivityNotifier $notifier,
+        private readonly ShareService $shareService,
     ) {
         parent::__construct($time);
-        $this->setInterval(300);
-        $this->setTimeSensitivity(IJob::TIME_SENSITIVE);
     }
 
+    /**
+     * @param array{token?: string, guest?: string} $argument
+     */
     protected function run($argument): void
     {
-        $this->notifier->run();
+        $token = (string) ($argument['token'] ?? '');
+        $guest = (string) ($argument['guest'] ?? '');
+        if ($token === '' || $guest === '') {
+            return;
+        }
+        $this->notifier->process($this->shareService->getShare($token), $token, $guest);
     }
 }

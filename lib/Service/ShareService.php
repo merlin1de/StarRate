@@ -61,6 +61,7 @@ class ShareService
         private readonly UserSettings    $userSettings,
         private readonly XmpStoreResolver $xmpStores,
         private readonly NameSorter      $nameSorter,
+        private readonly GuestActivityNotifier $guestActivity,
     ) {}
 
     // ─── Share erstellen / verwalten ─────────────────────────────────────────
@@ -554,6 +555,11 @@ class ShareService
 
         $this->appendToLog($ownerId, $token, $entry);
 
+        // Für die Sammelmeldung an den Owner („Jane hat 50 Bilder bewertet")
+        if (!empty($metadata)) {
+            $this->guestActivity->recordRating($share, $fileId, $guestName);
+        }
+
         $parts = [];
         if ($rating !== null)  $parts[] = "Rating {$rating}";
         if ($color  !== null)  $parts[] = "Farbe {$color}";
@@ -585,20 +591,13 @@ class ShareService
             return [];
         }
 
-        return array_reverse($this->getRawGuestLog($share['owner_id'], $token));  // neueste zuerst
-    }
-
-    /**
-     * Rohes Gast-Log eines Shares in chronologischer Reihenfolge (älteste zuerst).
-     * Ohne Share-Lookup — für Hintergrund-Jobs, die den Owner schon kennen.
-     *
-     * @return array[]
-     */
-    public function getRawGuestLog(string $ownerId, string $token): array
-    {
-        $raw = $this->config->getUserValue($ownerId, self::APP_ID, self::CONFIG_LOG . '_' . $token, '[]');
+        $key = self::CONFIG_LOG . '_' . $token;
+        $raw = $this->config->getUserValue($share['owner_id'], self::APP_ID, $key, '[]');
         $log = json_decode($raw, true);
-        return is_array($log) ? array_values(array_filter($log, 'is_array')) : [];
+        if (!is_array($log)) {
+            return [];
+        }
+        return array_reverse($log);  // neueste zuerst
     }
 
     /**
@@ -921,7 +920,16 @@ class ShareService
         // Share-Reihenfolge statt des Zeitstempels über den Gewinner entscheiden.
         $entries = [];
         foreach (array_keys($this->loadAllShares($ownerId)) as $token) {
-            array_push($entries, ...$this->getRawGuestLog($ownerId, $token));
+            $raw = $this->config->getUserValue($ownerId, self::APP_ID, self::CONFIG_LOG . '_' . $token, '[]');
+            $log = json_decode($raw, true);
+            if (!is_array($log)) {
+                continue;
+            }
+            foreach ($log as $e) {
+                if (is_array($e)) {
+                    $entries[] = $e;
+                }
+            }
         }
         usort($entries, static fn(array $a, array $b): int => ($a['timestamp'] ?? 0) <=> ($b['timestamp'] ?? 0));
 
