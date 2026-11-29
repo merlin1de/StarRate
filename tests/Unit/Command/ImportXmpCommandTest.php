@@ -6,7 +6,11 @@ namespace OCA\StarRate\Tests\Unit\Command;
 
 use OCA\StarRate\Command\ImportXmpCommand;
 use OCA\StarRate\Service\ExifService;
+use OCA\StarRate\Service\RawPreviewExtractor;
+use OCA\StarRate\Service\SidecarService;
 use OCA\StarRate\Service\TagService;
+use OCA\StarRate\Service\XmpService;
+use Psr\Log\LoggerInterface;
 use OCP\Files\File;
 use OCP\Files\Folder;
 use OCP\Files\IRootFolder;
@@ -24,6 +28,9 @@ class ImportXmpCommandTest extends TestCase
     private const EMPTY_DB = ['rating' => 0, 'color' => null, 'pick' => 'none'];
 
     private ExifService&MockObject $exif;
+    private SidecarService&MockObject $sidecars;
+    /** @var array<string, array{rating: int, label: string|null, pick: string}> Sidecar-XMP pro RAW-Name */
+    private array $sidecarXmp = [];
     private TagService&MockObject $tags;
     private Folder&MockObject $folder;
     private IRootFolder&MockObject $root;
@@ -40,6 +47,11 @@ class ImportXmpCommandTest extends TestCase
         $this->exif = $this->createMock(ExifService::class);
         $this->exif->method('readMetadata')->willReturnCallback(
             fn(File $f) => $this->xmp[$f->getName()] ?? ['rating' => 0, 'label' => null, 'pick' => 'none']
+        );
+
+        $this->sidecars = $this->createMock(SidecarService::class);
+        $this->sidecars->method('readMetadata')->willReturnCallback(
+            fn(File $f) => $this->sidecarXmp[$f->getName()] ?? ['rating' => 0, 'label' => null, 'pick' => 'none']
         );
 
         $this->tags = $this->createMock(TagService::class);
@@ -69,7 +81,12 @@ class ImportXmpCommandTest extends TestCase
             $f = $this->createMock(File::class);
             $f->method('getName')->willReturn($name);
             $f->method('getId')->willReturn($id);
-            $f->method('getMimeType')->willReturn('image/jpeg');
+            $f->method('getMimeType')->willReturn(match (strtolower(pathinfo($name, PATHINFO_EXTENSION))) {
+                'jpg', 'jpeg'        => 'image/jpeg',
+                'nef', 'cr3', 'dng'  => RawPreviewExtractor::MIME,
+                'png'                => 'image/png',
+                default              => 'application/octet-stream',
+            });
             $files[] = $f;
         }
         $this->folder->method('getDirectoryListing')->willReturn($files);
@@ -77,7 +94,7 @@ class ImportXmpCommandTest extends TestCase
 
     private function import(array $options = []): string
     {
-        $tester = new CommandTester(new ImportXmpCommand($this->root, $this->exif, $this->tags));
+        $tester = new CommandTester(new ImportXmpCommand($this->root, $this->exif, $this->tags, $this->sidecars));
         $tester->execute(
             ['nc-path' => '/Photos', '--user' => 'admin'] + $options,
             ['verbosity' => OutputInterface::VERBOSITY_VERBOSE]
@@ -154,5 +171,107 @@ class ImportXmpCommandTest extends TestCase
 
         $this->assertSame([], $this->written);
         $this->assertStringContainsString('0 imported, 0 skipped (already rated), 1 without XMP', $out);
+    }
+
+    // ─── RAW-Sidecars ────────────────────────────────────────────────────────
+
+    public function testImportsRatingsFromRawSidecars(): void
+    {
+        $this->files(['DSC_0001.NEF' => 21, 'IMG_0002.CR3' => 22]);
+        $this->sidecarXmp['DSC_0001.NEF'] = ['rating' => 4, 'label' => 'Green', 'pick' => 'pick'];
+        $this->sidecarXmp['IMG_0002.CR3'] = ['rating' => 2, 'label' => null, 'pick' => 'none'];
+        $this->exif->expects($this->never())->method('readMetadata');
+
+        $out = $this->import();
+
+        $this->assertSame([
+            ['21', ['rating' => 4, 'color' => 'Green', 'pick' => 'pick']],
+            ['22', ['rating' => 2, 'color' => null, 'pick' => 'none']],
+        ], $this->written);
+        $this->assertStringContainsString('import DSC_0001.NEF  rating=4  label=Green  pick=pick', $out);
+        $this->assertStringContainsString('2 imported, 0 skipped (already rated), 0 without XMP, 0 unsupported', $out);
+    }
+
+    public function testRawWithoutSidecarCountsAsNoXmp(): void
+    {
+        $this->files(['DSC_0003.NEF' => 23]);
+
+        $out = $this->import();
+
+        $this->assertSame([], $this->written);
+        $this->assertStringContainsString('1 without XMP', $out);
+    }
+
+    public function testExistingRatingProtectsRawWithoutOverwrite(): void
+    {
+        $this->files(['DSC_0001.NEF' => 21]);
+        $this->sidecarXmp['DSC_0001.NEF'] = ['rating' => 4, 'label' => null, 'pick' => 'none'];
+        $this->db['21'] = ['rating' => 1, 'color' => null, 'pick' => 'none'];
+
+        $this->import();
+        $this->assertSame([], $this->written);
+
+        $this->import(['--overwrite' => true]);
+        $this->assertSame([['21', ['rating' => 4, 'color' => null, 'pick' => 'none']]], $this->written);
+    }
+
+    public function testDngPngAndSidecarFilesAreNotImported(): void
+    {
+        // DNG trägt sein XMP in der Datei, nicht im Sidecar (siehe SidecarService)
+        $this->files(['DSC_0004.DNG' => 24, 'scan.png' => 25, 'DSC_0001.xmp' => 26]);
+        $this->sidecars->expects($this->never())->method('readMetadata');
+        $this->exif->expects($this->never())->method('readMetadata');
+
+        $out = $this->import();
+
+        $this->assertStringContainsString('Scanning 2 files', $out, 'sidecars are read through their RAW');
+        $this->assertStringContainsString('0 without XMP, 2 unsupported, 0 errors', $out);
+    }
+
+    public function testReadsALightroomSidecarWithTheRealServices(): void
+    {
+        $xmpContent = <<<XMP
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Exposure2012="+0.35"
+    xmp:Rating="3"
+    xmp:Label="Red"
+    xmpDM:pick="1">
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+XMP;
+        $sidecar = $this->createMock(File::class);
+        $sidecar->method('getName')->willReturn('DSC_0005.xmp');
+        $sidecar->method('getContent')->willReturn($xmpContent);
+
+        $parent = $this->createMock(Folder::class);
+        $parent->method('getId')->willReturn(99);
+        $parent->method('get')->willReturnCallback(function (string $name) use ($sidecar) {
+            if ($name === 'DSC_0005.xmp') {
+                return $sidecar;
+            }
+            throw new \OCP\Files\NotFoundException();
+        });
+
+        $raw = $this->createMock(File::class);
+        $raw->method('getName')->willReturn('DSC_0005.NEF');
+        $raw->method('getId')->willReturn(27);
+        $raw->method('getMimeType')->willReturn(RawPreviewExtractor::MIME);
+        $raw->method('getParent')->willReturn($parent);
+        $this->folder->method('getDirectoryListing')->willReturn([$raw, $sidecar]);
+
+        $logger = $this->createMock(LoggerInterface::class);
+        $exif   = new ExifService(new XmpService(), $logger);
+        $tester = new CommandTester(new ImportXmpCommand(
+            $this->root, $exif, $this->tags, new SidecarService($exif, $this->tags, $logger)
+        ));
+        $tester->execute(['nc-path' => '/Photos', '--user' => 'admin']);
+
+        $this->assertSame([['27', ['rating' => 3, 'color' => 'Red', 'pick' => 'pick']]], $this->written);
     }
 }
