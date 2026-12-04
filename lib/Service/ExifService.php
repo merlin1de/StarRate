@@ -115,20 +115,34 @@ class ExifService implements XmpStore
     }
 
     /**
-     * Rohes XMP-Paket aus dem JPEG-Header ('' wenn keins).
+     * Ganze Datei einmal lesen — anders als readMetadata() ohne 256-KB-Grenze und
+     * ohne Fehler zu verschlucken. Der spätere Patch arbeitet auf denselben Bytes.
      */
-    public function readXmpPacket(File $file): string
+    public function readSnapshot(File $file): XmpSnapshot
     {
-        $handle = $file->fopen('rb');
-        if ($handle === false) {
-            throw new \RuntimeException('File not readable');
+        $content = $file->getContent();
+        if (!is_string($content) || !$this->isJpeg($content)) {
+            throw new \RuntimeException('Not a readable JPEG file: ' . $file->getName());
         }
-        $header = stream_get_contents($handle, self::READ_HEADER_SIZE);
-        fclose($handle);
-        if ($header === false || !$this->isJpeg($header)) {
-            return '';
+        return new XmpSnapshot(
+            $content,
+            $this->extractXmpBlock($content) ?? '',
+            $this->readMetadataFromContent($content),
+        );
+    }
+
+    public function writeSnapshot(
+        File $file,
+        XmpSnapshot $snapshot,
+        int $rating,
+        string $label,
+        string $pick,
+        string $lang = XmpService::LABEL_LANG_EN,
+    ): void {
+        if ($snapshot->content === null) {
+            throw new \RuntimeException('JPEG snapshot has no content.');
         }
-        return $this->extractXmpBlock($header) ?? '';
+        $file->putContent($this->writeMetadataToContent($snapshot->content, $rating, $label, $pick, $lang));
     }
 
     /**
@@ -409,11 +423,14 @@ class ExifService implements XmpStore
             fclose($tmp);
         }
 
-        if (!is_array($exif) || !isset($exif['Rating'])) {
+        // PHPs exif-Erweiterung kennt Tag 0x4746 (Microsoft/Adobe „Rating“) nicht beim
+        // Namen und liefert ihn als „UndefinedTag:0x4746“ — beide Schreibweisen prüfen.
+        $raw = is_array($exif) ? ($exif['Rating'] ?? $exif['UndefinedTag:0x4746'] ?? null) : null;
+        if (!is_numeric($raw)) {
             return self::emptyResult();
         }
 
-        $rating = (int) $exif['Rating'];
+        $rating = (int) $raw;
         if ($rating < 0 || $rating > 5) {
             return self::emptyResult();
         }

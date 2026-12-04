@@ -11,6 +11,7 @@ use OCA\StarRate\Settings\UserSettings;
 use OCP\Files\File;
 use OCP\Files\Folder;
 use OCP\Files\IRootFolder;
+use OCP\IUserManager;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -33,6 +34,8 @@ class ExportXmpCommandTest extends TestCase
     private array $compare = [];
     /** @var list<array{0: string, 1: bool}> apply-Aufrufe: [Dateiname, overwrite] */
     private array $applied = [];
+    /** @var array<string, string> apply()-Ergebnis pro Dateiname (Standard: written) */
+    private array $applyResult = [];
     /** @var list<array> an compare() übergebene Settings */
     private array $seenSettings = [];
 
@@ -47,7 +50,7 @@ class ExportXmpCommandTest extends TestCase
             function (File $f, array $db, array $s, array $fields, bool $overwrite) {
                 $this->assertSame(XmpSyncService::FIELDS, $fields);
                 $this->applied[] = [$f->getName(), $overwrite];
-                return XmpSyncService::RESULT_WRITTEN;
+                return $this->applyResult[$f->getName()] ?? XmpSyncService::RESULT_WRITTEN;
             }
         );
 
@@ -91,14 +94,21 @@ class ExportXmpCommandTest extends TestCase
         return ['db' => $db, 'file' => $file, 'kind' => $kind];
     }
 
-    private function export(array $options = []): string
+    private function command(bool $userExists = true): ExportXmpCommand
     {
-        $tester = new CommandTester(new ExportXmpCommand($this->root, $this->tags, $this->sync, $this->settings));
+        $users = $this->createMock(IUserManager::class);
+        $users->method('userExists')->willReturn($userExists);
+        return new ExportXmpCommand($this->root, $this->tags, $this->sync, $this->settings, $users);
+    }
+
+    private function export(array $options = [], int $exitCode = 0): string
+    {
+        $tester = new CommandTester($this->command());
         $tester->execute(
             ['nc-path' => '/Photos', '--user' => 'admin'] + $options,
             ['verbosity' => OutputInterface::VERBOSITY_VERBOSE]
         );
-        $this->assertSame(0, $tester->getStatusCode());
+        $this->assertSame($exitCode, $tester->getStatusCode());
         return $tester->getDisplay();
     }
 
@@ -213,9 +223,49 @@ class ExportXmpCommandTest extends TestCase
 
     public function testMissingUserFails(): void
     {
-        $tester = new CommandTester(new ExportXmpCommand($this->root, $this->tags, $this->sync, $this->settings));
+        $tester = new CommandTester($this->command());
         $tester->execute(['nc-path' => '/Photos']);
         $this->assertSame(1, $tester->getStatusCode());
         $this->assertStringContainsString('--user is required', $tester->getDisplay());
+    }
+
+    public function testUnknownUserFailsWithoutStackTrace(): void
+    {
+        $this->root->expects($this->never())->method('getUserFolder');
+        $tester = new CommandTester($this->command(userExists: false));
+        $tester->execute(['nc-path' => '/Photos', '--user' => 'admni']);
+
+        $this->assertSame(1, $tester->getStatusCode());
+        $this->assertStringContainsString('User not found: admni', $tester->getDisplay());
+    }
+
+    public function testFileChangedSinceCompareIsNotAnError(): void
+    {
+        // Zwischen compare() und apply() hat Lightroom die Datei aktualisiert
+        $this->listing($this->folder, [$this->file('a.jpg', 1), $this->file('b.jpg', 2)]);
+        foreach (['a.jpg', 'b.jpg'] as $n) {
+            $this->compare[$n] = ['status' => 'ok', 'diffs' => ['rating' => self::diff('missing', 3, 0)]];
+        }
+        $this->applyResult = ['a.jpg' => XmpSyncService::RESULT_UNCHANGED, 'b.jpg' => XmpSyncService::RESULT_SKIPPED];
+
+        $out = $this->export();
+
+        $this->assertStringContainsString('0 exported, 1 up to date, 0 differ', $out);
+        $this->assertStringContainsString('1 skipped (unreadable values in file), 0 unsupported, 0 errors', $out);
+    }
+
+    public function testErrorsSetFailureExitCode(): void
+    {
+        $this->listing($this->folder, [$this->file('a.jpg', 1), $this->file('b.jpg', 2)]);
+        $this->compare['a.jpg'] = ['status' => 'unreadable', 'diffs' => []];
+        $this->compare['b.jpg'] = ['status' => 'ok', 'diffs' => ['rating' => self::diff('missing', 3, 0)]];
+        $this->applyResult = ['b.jpg' => XmpSyncService::RESULT_FAILED];
+
+        $out = $this->export(exitCode: 1);
+
+        $this->assertStringContainsString('a.jpg: XMP not readable', $out);
+        $this->assertStringContainsString('b.jpg: XMP not written (failed)', $out);
+        $this->assertStringContainsString('0 exported', $out);
+        $this->assertStringContainsString('2 errors', $out);
     }
 }

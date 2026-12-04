@@ -12,6 +12,7 @@ use OCP\Files\File;
 use OCP\Files\Folder;
 use OCP\Files\IRootFolder;
 use OCP\Files\NotFoundException;
+use OCP\IUserManager;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
@@ -40,6 +41,7 @@ class ExportXmpCommand extends Command
         private readonly TagService     $tagService,
         private readonly XmpSyncService $sync,
         private readonly UserSettings   $userSettings,
+        private readonly IUserManager   $userManager,
     ) {
         parent::__construct();
     }
@@ -86,6 +88,11 @@ class ExportXmpCommand extends Command
 
         if (!$userId) {
             $output->writeln('<error>--user is required</error>');
+            return Command::FAILURE;
+        }
+
+        if (!$this->userManager->userExists($userId)) {
+            $output->writeln("<error>User not found: {$userId}</error>");
             return Command::FAILURE;
         }
 
@@ -137,7 +144,7 @@ class ExportXmpCommand extends Command
             $counters['errors']
         ));
 
-        return Command::SUCCESS;
+        return $counters['errors'] > 0 ? Command::FAILURE : Command::SUCCESS;
     }
 
     /**
@@ -225,11 +232,28 @@ class ExportXmpCommand extends Command
         }
 
         if (!$dryRun) {
+            // apply() liest die Datei neu; hat sie sich seit compare() geändert, ist
+            // „unchanged“/„skipped“ ein korrektes Ergebnis, kein Fehler.
             $result = $this->sync->apply($file, $db, $settings, XmpSyncService::FIELDS, $overwrite);
-            if ($result !== XmpSyncService::RESULT_WRITTEN) {
-                $counters['errors']++;
-                $output->writeln(sprintf('  <error>error</error>  %s: XMP not written (%s)', $file->getName(), $result));
-                return;
+            switch ($result) {
+                case XmpSyncService::RESULT_WRITTEN:
+                    break;
+                case XmpSyncService::RESULT_UNCHANGED:
+                    $counters['upToDate']++;
+                    return;
+                case XmpSyncService::RESULT_SKIPPED:
+                    $counters['skipped']++;
+                    if ($output->isVerbose()) {
+                        $output->writeln(sprintf('  skip  %s (unreadable values in file)', $file->getName()));
+                    }
+                    return;
+                case XmpSyncService::RESULT_NO_STORE:
+                    $counters['unsupported']++;
+                    return;
+                default:
+                    $counters['errors']++;
+                    $output->writeln(sprintf('  <error>error</error>  %s: XMP not written (%s)', $file->getName(), $result));
+                    return;
             }
         }
 

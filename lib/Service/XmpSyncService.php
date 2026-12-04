@@ -116,15 +116,16 @@ class XmpSyncService
             return ['status' => self::RESULT_NO_STORE, 'diffs' => []];
         }
         try {
-            [$xmp, $unknown] = $this->inspect($store, $file);
+            $snapshot = $store->readSnapshot($file);
         } catch (\Exception $e) {
             $this->logger->info("StarRate xmp-sync: cannot read XMP of {$file->getId()}: " . $e->getMessage());
             return ['status' => self::RESULT_UNREADABLE, 'diffs' => []];
         }
+        $unknown = $this->xmpService->unreadableFields($snapshot->packet);
         if ($unknown !== []) {
             return ['status' => self::RESULT_SKIPPED, 'diffs' => [], 'unreadable' => $unknown];
         }
-        return ['status' => self::RESULT_OK, 'diffs' => self::diff($db, $xmp)];
+        return ['status' => self::RESULT_OK, 'diffs' => self::diff($db, $snapshot->metadata)];
     }
 
     /**
@@ -133,13 +134,14 @@ class XmpSyncService
      * einem früheren compare() geglaubt), damit nie mehr geschrieben wird als ein
      * --dry-run anzeigt.
      *
-     * Alle drei Felder werden explizit übergeben (nicht gewählte mit dem aktuellen
-     * Datei-Wert), sonst füllt SidecarService::writeMetadata fehlende Felder aus der
-     * DB auf — z.B. einen Pick, obwohl 'pick' nicht in $fields steht. Beim JPEG trägt
-     * das auch ein reines EXIF-Rating ins XMP, statt es mit xmp:Rating="0" zu verdecken.
+     * Die Datei wird genau einmal gelesen: Vergleich, Unlesbar-Prüfung und Patch
+     * arbeiten auf demselben XmpSnapshot. Nicht gewählte Felder bekommen den Wert,
+     * der in diesem Stand gelesen wurde — beim JPEG ohne XMP also das EXIF-Rating,
+     * statt es mit xmp:Rating="0" zu verdecken. Aus der DB wird nichts aufgefüllt.
      *
      * @param array{rating: int, color: string|null, pick: string} $db
      * @param list<string> $fields
+     * @return string written | unchanged | skipped | unreadable | no_store | failed
      */
     public function apply(File $file, array $db, array $settings, array $fields, bool $overwrite): string
     {
@@ -148,27 +150,27 @@ class XmpSyncService
             return self::RESULT_NO_STORE;
         }
         try {
-            [$xmp, $unknown] = $this->inspect($store, $file);
-            if ($unknown !== []) {
-                return self::RESULT_SKIPPED;
-            }
-            $toWrite = self::fieldsToWrite(self::diff($db, $xmp), $fields, $overwrite);
-            if ($toWrite === []) {
-                return self::RESULT_UNCHANGED;
-            }
-            // Nicht gewählte Felder: JPEG-Writer bekommt null (= unverändert, er parst das
-            // ganze XMP selbst — der Header-Read oben sieht nur die ersten 256 KB).
-            // Sidecars brauchen den Dateiwert, sonst füllt missingFields() aus der DB auf.
-            $keep   = $store instanceof SidecarService;
-            $rating = in_array('rating', $toWrite, true) ? $db['rating'] : ($keep ? $xmp['rating'] : null);
-            $color  = in_array('color', $toWrite, true)  ? ($db['color'] ?? '') : ($keep ? ($xmp['label'] ?? '') : null);
-            $pick   = in_array('pick', $toWrite, true)   ? $db['pick']   : ($keep ? $xmp['pick'] : null);
+            $snapshot = $store->readSnapshot($file);
+        } catch (\Exception $e) {
+            $this->logger->info("StarRate xmp-sync: cannot read XMP of {$file->getId()}: " . $e->getMessage());
+            return self::RESULT_UNREADABLE;
+        }
+        if ($this->xmpService->unreadableFields($snapshot->packet) !== []) {
+            return self::RESULT_SKIPPED;
+        }
+        $xmp     = $snapshot->metadata;
+        $toWrite = self::fieldsToWrite(self::diff($db, $xmp), $fields, $overwrite);
+        if ($toWrite === []) {
+            return self::RESULT_UNCHANGED;
+        }
 
-            $store->writeMetadata(
+        try {
+            $store->writeSnapshot(
                 $file,
-                $rating,
-                $color,
-                $pick,
+                $snapshot,
+                in_array('rating', $toWrite, true) ? $db['rating'] : $xmp['rating'],
+                (in_array('color', $toWrite, true) ? $db['color'] : $xmp['label']) ?? '',
+                in_array('pick', $toWrite, true) ? $db['pick'] : $xmp['pick'],
                 $settings['xmp_label_language'] ?? XmpService::LABEL_LANG_EN,
             );
             return self::RESULT_WRITTEN;
@@ -176,15 +178,5 @@ class XmpSyncService
             $this->logger->warning("StarRate xmp-sync: write failed for {$file->getId()}: " . $e->getMessage());
             return self::RESULT_FAILED;
         }
-    }
-
-    /**
-     * @return array{0: array{rating: int, label: string|null, pick: string}, 1: list<string>}
-     */
-    private function inspect(XmpStore $store, File $file): array
-    {
-        $xmp     = $store->readMetadata($file);
-        $unknown = $this->xmpService->unreadableFields($store->readXmpPacket($file));
-        return [$xmp, $unknown];
     }
 }

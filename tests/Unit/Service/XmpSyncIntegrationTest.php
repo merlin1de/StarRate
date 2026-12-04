@@ -180,4 +180,117 @@ XMP;
         $this->assertSame(['color'], $x->unreadableFields(self::sidecar('xmp:Label="Good to Use"')));
         $this->assertSame(['pick'], $x->unreadableFields(self::sidecar('xmpDM:pick="2"')));
     }
+
+    // ─── JPEG: ein Lesevorgang für Vergleich, Prüfung und Patch ───────────────
+
+    /** JPEG-Datei in einem Speicher-String; putContent() aktualisiert $content. */
+    private function jpeg(string &$content): File
+    {
+        $f = $this->createMock(File::class);
+        $f->method('getId')->willReturn(43);
+        $f->method('getName')->willReturn('IMG_0001.jpg');
+        $f->method('getMimeType')->willReturn('image/jpeg');
+        $f->method('getContent')->willReturnCallback(function () use (&$content) { return $content; });
+        $f->method('putContent')->willReturnCallback(function (string $c) use (&$content) { $content = $c; });
+        $f->method('fopen')->willReturnCallback(function () use (&$content) {
+            $h = fopen('php://memory', 'r+b');
+            fwrite($h, $content);
+            rewind($h);
+            return $h;
+        });
+        return $f;
+    }
+
+    private static function baseJpeg(): string
+    {
+        return file_get_contents(__DIR__ . '/../../fixtures/test_image_no_exif.jpg');
+    }
+
+    /** Segment direkt nach SOI einfügen. */
+    private static function withSegment(string $jpeg, string $marker, string $payload): string
+    {
+        return substr($jpeg, 0, 2) . $marker . pack('n', strlen($payload) + 2) . $payload . substr($jpeg, 2);
+    }
+
+    /** EXIF-APP1 nur mit IFD0-Tag 0x4746 (Rating). */
+    private static function withExifRating(string $jpeg, int $rating): string
+    {
+        $tiff = "II*\x00" . pack('V', 8) . pack('v', 1) . pack('vvVv', 0x4746, 3, 1, $rating) . "\x00\x00" . pack('V', 0);
+        return self::withSegment($jpeg, "\xFF\xE1", "Exif\x00\x00" . $tiff);
+    }
+
+    private static function withXmp(string $jpeg, string $packet): string
+    {
+        return self::withSegment($jpeg, "\xFF\xE1", "http://ns.adobe.com/xap/1.0/\x00" . $packet);
+    }
+
+    public function testColourOnlyExportKeepsExifOnlyRating(): void
+    {
+        // JPEG nur mit EXIF-Rating 3, ohne XMP; StarRate hat nur die Farbe
+        $content = self::withExifRating(self::baseJpeg(), 3);
+        $file    = $this->jpeg($content);
+        $db      = ['rating' => 0, 'color' => 'Blue', 'pick' => 'none'];
+
+        $cmp = $this->sync->compare($file, $db, self::SETTINGS);
+        $this->assertSame(['color'], array_keys(array_filter($cmp['diffs'], fn($d) => $d['kind'] === 'missing')));
+
+        $this->assertSame('written', $this->sync->apply($file, $db, self::SETTINGS, ['rating', 'color', 'pick'], false));
+        $this->assertStringContainsString('xmp:Rating="3"', $content, 'EXIF stars must not be hidden by Rating="0"');
+        $this->assertStringContainsString('xmp:Label="Blue"', $content);
+    }
+
+    public function testXmpBeyondFirst256KbIsSeenAndKept(): void
+    {
+        // XMP hinter > 256 KB anderer APP-Segmente (z.B. große ICC-Profile/Vorschauen)
+        $content = self::baseJpeg();
+        $content = self::withXmp($content, self::sidecar('xmp:Rating="4"'));
+        for ($i = 0; $i < 5; $i++) {
+            $content = self::withSegment($content, "\xFF\xE2", str_repeat("\x00", 65000));
+        }
+        $this->assertGreaterThan(262_144, strpos($content, 'xmp:Rating="4"'));
+        $original = $content;
+        $file     = $this->jpeg($content);
+        $db       = ['rating' => 2, 'color' => null, 'pick' => 'none'];
+
+        $this->assertSame('different', $this->sync->compare($file, $db, self::SETTINGS)['diffs']['rating']['kind']);
+        $this->assertSame('unchanged', $this->sync->apply($file, $db, self::SETTINGS, ['rating'], false));
+        $this->assertSame($original, $content);
+    }
+
+    public function testCustomLabelInSecondBlockIsNeverTouched(): void
+    {
+        $packet = <<<XMP
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Label="Red"/>
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Label="To Print"/>
+ </rdf:RDF>
+</x:xmpmeta>
+XMP;
+        $files    = ['DSC_2195.xmp' => $packet];
+        $raw      = $this->raw($files);
+        $db       = ['rating' => 3, 'color' => 'Red', 'pick' => 'none'];
+
+        $cmp = $this->sync->compare($raw, $db, self::SETTINGS);
+        $this->assertSame('skipped', $cmp['status']);
+        $this->assertSame(['color'], $cmp['unreadable']);
+        $this->assertSame('skipped', $this->sync->apply($raw, $db, self::SETTINGS, ['rating', 'color', 'pick'], true));
+        $this->assertSame($packet, $files['DSC_2195.xmp']);
+    }
+
+    public function testUnreadableFieldsSeeEveryOccurrence(): void
+    {
+        $x = new XmpService();
+        $twoBlocks = fn(string $a, string $b) => self::sidecar($a) . "\n" . self::sidecar($b);
+
+        $this->assertSame(['color'], $x->unreadableFields($twoBlocks('xmp:Label="Red"', 'xmp:Label="To Print"')));
+        $this->assertSame(['color'], $x->unreadableFields($twoBlocks('xmp:Label="Red"', 'xmp:Label="Blue"')));
+        $this->assertSame([], $x->unreadableFields($twoBlocks('xmp:Label="Rot"', 'photoshop:LabelColor="red"')));
+        $this->assertSame(['rating'], $x->unreadableFields($twoBlocks('xmp:Rating="3"', 'xmp:Rating="-1"')));
+        $this->assertSame(['rating'], $x->unreadableFields($twoBlocks('xmp:Rating="3"', 'xmp:Rating="5"')));
+        $this->assertSame(['pick'], $x->unreadableFields($twoBlocks('xmpDM:pick="1"', 'xmpDM:pick="2"')));
+        $this->assertSame(['pick'], $x->unreadableFields(self::sidecar('xmpDM:good="true"')));
+        $this->assertSame([], $x->unreadableFields(self::sidecar('xmpDM:pick="1" xmpDM:good="true"')));
+    }
 }
+
