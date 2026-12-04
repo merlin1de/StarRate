@@ -29,6 +29,14 @@ class GuestActivityNotifier
     public const SUBJECT       = 'guest_rated';
     public const QUIET_SECONDS = 600;
 
+    /**
+     * Höchstens so viele eigene Gast-Töpfe pro Share. Ohne am Share hinterlegten
+     * Namen kommt der Name vom Browser — wer bei jedem Klick einen neuen schickt,
+     * landet ab hier im Sammel-Topf („Mehrere Gäste …“) statt das Postfach des
+     * Owners mit Einzelmeldungen zu fluten.
+     */
+    public const MAX_GUESTS_PER_SHARE = 5;
+
     public function __construct(
         private readonly GuestActivityStore   $store,
         private readonly IJobList             $jobList,
@@ -46,7 +54,7 @@ class GuestActivityNotifier
     {
         try {
             $token = (string) $share['token'];
-            $guest = $this->resolveGuestName($guestName, $share);
+            $guest = $this->bucketFor($token, $this->resolveGuestName($guestName, $share));
             $now   = $this->timeFactory->getTime();
 
             $this->store->touch($token, (string) $share['owner_id'], $guest, $fileId, $now);
@@ -88,6 +96,26 @@ class GuestActivityNotifier
     }
 
     /**
+     * Share wurde gelöscht: offene Zeilen und die Meldungen im Glockensymbol entfernen
+     * (sie verweisen sonst weiter auf den Ordner eines Links, den es nicht mehr gibt).
+     * Noch eingeplante Jobs finden danach keine Zeilen mehr und tun nichts.
+     */
+    public function forgetShare(string $ownerId, string $token): void
+    {
+        try {
+            $this->store->deleteShare($token);
+
+            $n = $this->notificationManager->createNotification();
+            $n->setApp(Application::APP_ID)
+                ->setUser($ownerId)
+                ->setObject('share', $token);
+            $this->notificationManager->markProcessed($n);
+        } catch (\Throwable $e) {
+            $this->logger->warning('StarRate GuestActivityNotifier: could not clean up share – ' . $e->getMessage());
+        }
+    }
+
+    /**
      * @return array{token: string, guest: string}
      */
     public static function jobArgument(string $token, string $guest): array
@@ -101,17 +129,37 @@ class GuestActivityNotifier
     }
 
     /**
-     * Platzhalter-Namen aus dem Gast-Frontend ('Gast' / 'Guest') durch den am Share
-     * hinterlegten Namen ersetzen. Unbekannt → GuestActivityStore::UNKNOWN_GUEST.
+     * Gast-Name für die Meldung. Der Name im Rate-Request kommt vom Browser und ist
+     * nicht vertrauenswürdig — hat der Share einen hinterlegten Namen, gilt immer der.
+     * Sonst der Name vom Browser (Platzhalter 'Gast' / 'Guest' / leer →
+     * GuestActivityStore::UNKNOWN_GUEST).
      */
     private function resolveGuestName(string $name, array $share): string
     {
-        $name = trim($name);
-        if ($name === '' || in_array(mb_strtolower($name), ['gast', 'guest'], true)) {
-            $name = trim((string) ($share['guest_name'] ?? ''));
+        $stored = trim((string) ($share['guest_name'] ?? ''));
+        if ($stored !== '') {
+            $name = $stored;
+        } else {
+            $name = trim($name);
+            if (in_array(mb_strtolower($name), ['gast', 'guest'], true)) {
+                $name = '';
+            }
         }
         $name = mb_substr($name, 0, 255);
         return $name === '' ? GuestActivityStore::UNKNOWN_GUEST : $name;
+    }
+
+    /**
+     * Neuer Name, aber der Share hat schon MAX_GUESTS_PER_SHARE offene Gast-Töpfe
+     * → in den Sammel-Topf. Bekannte Namen behalten ihren Topf.
+     */
+    private function bucketFor(string $token, string $guest): string
+    {
+        $open = array_diff($this->store->guestsOf($token), [GuestActivityStore::MANY_GUESTS]);
+        if (in_array($guest, $open, true) || count($open) < self::MAX_GUESTS_PER_SHARE) {
+            return $guest;
+        }
+        return GuestActivityStore::MANY_GUESTS;
     }
 
     private function notify(string $ownerId, array $share, string $guest, int $count, int $lastAt): void
@@ -123,10 +171,12 @@ class GuestActivityNotifier
         $n->setApp(Application::APP_ID)
             ->setUser($ownerId)
             ->setDateTime(new \DateTime('@' . $lastAt))
-            ->setObject('share', $share['token'] . '/' . $lastAt)
+            // Objekt-ID = Token, damit forgetShare() alle Meldungen des Shares findet
+            ->setObject('share', (string) $share['token'])
             ->setSubject(self::SUBJECT, [
-                // '' → Notifier zeigt „Ein Gast"
-                'guest'  => $guest === GuestActivityStore::UNKNOWN_GUEST ? '' : $guest,
+                // '' → Notifier zeigt „Ein Gast"; many → „Mehrere Gäste"
+                'guest'  => in_array($guest, [GuestActivityStore::UNKNOWN_GUEST, GuestActivityStore::MANY_GUESTS], true) ? '' : $guest,
+                'many'   => $guest === GuestActivityStore::MANY_GUESTS,
                 'count'  => $count,
                 'folder' => $folder,
                 'path'   => $path,

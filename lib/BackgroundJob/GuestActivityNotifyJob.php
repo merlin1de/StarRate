@@ -7,7 +7,9 @@ namespace OCA\StarRate\BackgroundJob;
 use OCA\StarRate\Service\GuestActivityNotifier;
 use OCA\StarRate\Service\ShareService;
 use OCP\AppFramework\Utility\ITimeFactory;
+use OCP\BackgroundJob\IJobList;
 use OCP\BackgroundJob\QueuedJob;
+use Psr\Log\LoggerInterface;
 
 /**
  * Einmaliger Job pro Share + Gast, eingeplant bei der ersten Gast-Bewertung
@@ -20,6 +22,8 @@ class GuestActivityNotifyJob extends QueuedJob
         ITimeFactory $time,
         private readonly GuestActivityNotifier $notifier,
         private readonly ShareService $shareService,
+        private readonly IJobList $jobList,
+        private readonly LoggerInterface $logger,
     ) {
         parent::__construct($time);
     }
@@ -34,6 +38,17 @@ class GuestActivityNotifyJob extends QueuedJob
         if ($token === '' || $guest === '') {
             return;
         }
-        $this->notifier->process($this->shareService->getShare($token), $token, $guest);
+        try {
+            $this->notifier->process($this->shareService->getShare($token), $token, $guest);
+        } catch (\Throwable $e) {
+            // Ein QueuedJob ist vor run() schon aus der Liste entfernt. Ohne neuen Job
+            // blieben die Zeilen liegen und der Owner hörte nie von diesem Gast.
+            $this->logger->warning("StarRate GuestActivityNotifyJob: retrying later – {$e->getMessage()}");
+            $this->jobList->scheduleAfter(
+                self::class,
+                $this->time->getTime() + GuestActivityNotifier::QUIET_SECONDS,
+                GuestActivityNotifier::jobArgument($token, $guest),
+            );
+        }
     }
 }

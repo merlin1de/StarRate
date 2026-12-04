@@ -10,12 +10,12 @@ use OCP\Migration\IOutput;
 use OCP\Migration\SimpleMigrationStep;
 
 /**
- * Adds the starrate_guest_activity table.
+ * Legt die Tabelle starrate_guest_activity an.
  *
- * One row per (share, guest, picture) a guest has rated and that has not been
- * reported yet. Rating the same picture again only bumps last_at, so the number
- * of rows is the number of distinct pictures. Rows are deleted once the summary
- * notification has been sent (see GuestActivityNotifier).
+ * Eine Zeile pro (Share, Gast, Bild), das ein Gast bewertet hat und das noch nicht
+ * gemeldet wurde. Erneutes Bewerten desselben Bildes aktualisiert nur last_at, die
+ * Zeilenzahl ist also die Zahl der Bilder. Nach der Sammelmeldung werden die Zeilen
+ * gelöscht (siehe GuestActivityNotifier).
  */
 class Version020100Date20261128 extends SimpleMigrationStep
 {
@@ -43,8 +43,8 @@ class Version020100Date20261128 extends SimpleMigrationStep
             'notnull' => true,
             'length'  => 64,
         ]);
-        // Never empty: Oracle stores '' as NULL, so an unknown guest is stored
-        // as GuestActivityStore::UNKNOWN_GUEST.
+        // Nie leer: Oracle speichert '' als NULL, ein unbekannter Gast wird daher
+        // als GuestActivityStore::UNKNOWN_GUEST gespeichert.
         $table->addColumn('guest_name', Types::STRING, [
             'notnull' => true,
             'length'  => 255,

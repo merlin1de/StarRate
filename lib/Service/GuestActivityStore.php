@@ -20,6 +20,9 @@ class GuestActivityStore
     /** Platzhalter für unbekannte Gäste — Oracle speichert '' als NULL. */
     public const UNKNOWN_GUEST = '-';
 
+    /** Sammel-Topf, sobald ein Share zu viele verschiedene Gast-Namen hat (siehe GuestActivityNotifier). */
+    public const MANY_GUESTS = '*';
+
     public function __construct(
         private readonly IDBConnection $db,
     ) {}
@@ -94,6 +97,38 @@ class GuestActivityStore
             ->where($qb->expr()->eq('token', $qb->createNamedParameter($token)))
             ->andWhere($qb->expr()->eq('guest_name', $qb->createNamedParameter($guest)))
             ->andWhere($qb->expr()->lte('last_at', $qb->createNamedParameter($lastAt, IQueryBuilder::PARAM_INT)))
+            ->executeStatement();
+    }
+
+    /**
+     * Gast-Namen mit offenen Zeilen für diesen Share.
+     *
+     * @return list<string>
+     */
+    public function guestsOf(string $token): array
+    {
+        $qb = $this->db->getQueryBuilder();
+        $qb->selectDistinct('guest_name')
+            ->from(self::TABLE)
+            ->where($qb->expr()->eq('token', $qb->createNamedParameter($token)));
+
+        $result = $qb->executeQuery();
+        $names  = [];
+        while (($name = $result->fetchOne()) !== false) {
+            $names[] = (string) $name;
+        }
+        $result->closeCursor();
+        return $names;
+    }
+
+    /**
+     * Alle offenen Zeilen eines Shares löschen (Share wurde gelöscht).
+     */
+    public function deleteShare(string $token): void
+    {
+        $qb = $this->db->getQueryBuilder();
+        $qb->delete(self::TABLE)
+            ->where($qb->expr()->eq('token', $qb->createNamedParameter($token)))
             ->executeStatement();
     }
 

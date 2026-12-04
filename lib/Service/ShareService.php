@@ -256,6 +256,9 @@ class ShareService
         // Log mit löschen
         $this->config->deleteUserValue($ownerId, self::APP_ID, self::CONFIG_LOG . '_' . $token);
 
+        // Offene Gast-Aktivität und Meldungen im Glockensymbol mit löschen
+        $this->guestActivity->forgetShare($ownerId, $token);
+
         $this->logger->info("StarRate: share {$token} deleted.");
     }
 

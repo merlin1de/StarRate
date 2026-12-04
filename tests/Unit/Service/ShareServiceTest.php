@@ -325,6 +325,9 @@ class ShareServiceTest extends TestCase
         $this->config->method('setUserValue')
             ->willReturnCallback(function ($u, $a, $k, $v) use (&$saved) { $saved = json_decode($v, true); });
 
+        $this->guestActivity->expects($this->once())->method('forgetShare')
+            ->with(self::OWNER_ID, self::SAMPLE_TOKEN);
+
         $this->service->deleteShare(self::SAMPLE_TOKEN);
         // Nach Löschen sollte der Token nicht mehr vorhanden sein
         $this->assertArrayNotHasKey(self::SAMPLE_TOKEN, $saved ?? []);

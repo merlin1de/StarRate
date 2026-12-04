@@ -47,13 +47,18 @@ class Notifier implements INotifier
         $folder = (string) ($p['folder'] ?? '');
         $path   = (string) ($p['path'] ?? '');
 
-        if ($guest === '') {
-            $guest = $l->t('Ein Gast');
+        if (!empty($p['many'])) {
+            $notification->setParsedSubject(
+                $l->n('Mehrere Gäste haben %n Bild in %1$s bewertet', 'Mehrere Gäste haben %n Bilder in %1$s bewertet', $count, [$folder])
+            );
+        } else {
+            if ($guest === '') {
+                $guest = $l->t('Ein Gast');
+            }
+            $notification->setParsedSubject(
+                $l->n('%1$s hat %n Bild in %2$s bewertet', '%1$s hat %n Bilder in %2$s bewertet', $count, [$guest, $folder])
+            );
         }
-
-        $notification->setParsedSubject(
-            $l->n('%1$s hat %n Bild in %2$s bewertet', '%1$s hat %n Bilder in %2$s bewertet', $count, [$guest, $folder])
-        );
         $notification->setParsedMessage(
             $l->t('Zeit, die Metadaten zu synchronisieren.')
         );

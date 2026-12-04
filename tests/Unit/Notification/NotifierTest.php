@@ -78,6 +78,16 @@ class NotifierTest extends TestCase
         $this->assertSame('starrate.gallery.index', $this->parsed['link']);
     }
 
+    public function testSeveralGuestsBucket(): void
+    {
+        $this->notifier->prepare(
+            $this->notification(['guest' => '', 'many' => true, 'count' => 12, 'folder' => 'Shooting-2024', 'path' => '/Fotos/Shooting-2024']),
+            'de'
+        );
+
+        $this->assertSame('Mehrere Gäste haben 12 Bilder in Shooting-2024 bewertet', $this->parsed['subject']);
+    }
+
     public function testForeignNotificationIsRejected(): void
     {
         $this->expectException(UnknownNotificationException::class);

@@ -28,9 +28,9 @@ class GuestActivityNotifierTest extends TestCase
         'guest_name' => 'Jane',
     ];
 
-    /** In-memory starrate_guest_activity: "token|guest|file" => [owner, last_at] */
+    /** starrate_guest_activity im Speicher: "token|guest|file" => [owner, last_at] */
     private array $rows = [];
-    /** Scheduled jobs: json(argument) => run after */
+    /** Eingeplante Jobs: json(argument) => fällig ab */
     private array $jobs = [];
     private int $scheduleCalls = 0;
     private int $now = self::T0;
@@ -39,6 +39,10 @@ class GuestActivityNotifierTest extends TestCase
     private bool $storeFails = false;
     /** @var array<int,array> */
     private array $sent = [];
+    /** @var list<array{0: string, 1: string}> setObject()-Aufrufe */
+    private array $objects = [];
+    /** @var list<array{0: string, 1: string}> Objekte der markProcessed()-Aufrufe */
+    private array $processed = [];
 
     private GuestActivityNotifier $notifier;
 
@@ -63,6 +67,23 @@ class GuestActivityNotifierTest extends TestCase
                 'last_at'  => max(array_column($mine, 1)),
                 'owner_id' => $mine[array_key_first($mine)][0],
             ];
+        });
+        $store->method('guestsOf')->willReturnCallback(function (string $token): array {
+            $names = [];
+            foreach (array_keys($this->rows) as $key) {
+                [$t, $g] = explode('|', $key);
+                if ($t === $token) {
+                    $names[$g] = true;
+                }
+            }
+            return array_keys($names);
+        });
+        $store->method('deleteShare')->willReturnCallback(function (string $token): void {
+            foreach (array_keys($this->rows) as $key) {
+                if (str_starts_with($key, "{$token}|")) {
+                    unset($this->rows[$key]);
+                }
+            }
         });
         $store->method('deleteUpTo')->willReturnCallback(function (string $token, string $guest, int $lastAt): void {
             foreach ($this->rowsOf($token, $guest) as $key => [, $at]) {
@@ -94,9 +115,13 @@ class GuestActivityNotifierTest extends TestCase
         $manager->method('createNotification')->willReturnCallback(function () {
             $n = $this->createMock(INotification::class);
             $params = [];
-            foreach (['setApp', 'setUser', 'setDateTime', 'setObject'] as $m) {
+            foreach (['setApp', 'setUser', 'setDateTime'] as $m) {
                 $n->method($m)->willReturnSelf();
             }
+            $n->method('setObject')->willReturnCallback(function ($type, $id) use ($n) {
+                $this->objects[] = [$type, $id];
+                return $n;
+            });
             $n->method('setSubject')->willReturnCallback(function ($s, $p) use ($n, &$params) {
                 $params = $p;
                 return $n;
@@ -105,6 +130,9 @@ class GuestActivityNotifierTest extends TestCase
                 return $params;
             });
             return $n;
+        });
+        $manager->method('markProcessed')->willReturnCallback(function (INotification $n): void {
+            $this->processed[] = end($this->objects);
         });
         $manager->method('notify')->willReturnCallback(function (INotification $n): void {
             $this->sent[] = $n->getSubjectParameters();
@@ -124,14 +152,14 @@ class GuestActivityNotifierTest extends TestCase
         );
     }
 
-    private function rate(int $fileId, int $at, string $guest = 'Jane'): void
+    private function rate(int $fileId, int $at, string $guest = 'Jane', array $share = self::SHARE): void
     {
         $this->now = $at;
-        $this->notifier->recordRating(self::SHARE, $fileId, $guest);
+        $this->notifier->recordRating($share, $fileId, $guest);
     }
 
     /**
-     * Like cron: runs every due job once. A QueuedJob is removed from the list before it runs.
+     * Wie Cron: führt jeden fälligen Job einmal aus. Ein QueuedJob ist vor dem Lauf schon aus der Liste entfernt.
      */
     private function runDueJobs(int $at): void
     {
@@ -158,7 +186,7 @@ class GuestActivityNotifierTest extends TestCase
         for ($i = 1; $i <= 50; $i++) {
             $this->rate($i, self::T0 + $i);
         }
-        $this->rate(7, self::T0 + 60);  // same picture again only bumps last_at
+        $this->rate(7, self::T0 + 60);  // dasselbe Bild erneut → nur last_at wird aktualisiert
 
         $this->assertSame(1, $this->scheduleCalls, 'one job per guest, not one per rating');
         $this->assertSame(
@@ -166,7 +194,7 @@ class GuestActivityNotifierTest extends TestCase
             $this->jobs
         );
 
-        // Job fires 10 min after the first rating, but the guest was active 59 s later → reschedule
+        // Job läuft 10 min nach der ersten Bewertung, der Gast war aber 59 s später noch aktiv → neu einplanen
         $this->runDueJobs(self::T0 + 1 + GuestActivityNotifier::QUIET_SECONDS);
         $this->assertSame([], $this->sent, 'still within quiet period');
         $this->assertSame([self::T0 + 60 + GuestActivityNotifier::QUIET_SECONDS], array_values($this->jobs));
@@ -182,17 +210,68 @@ class GuestActivityNotifierTest extends TestCase
         $this->assertSame([], $this->jobs, 'nothing left to run');
     }
 
-    public function testSeparateGuestsAndPlaceholderName(): void
+    public function testStoredShareNameAlwaysWins(): void
     {
-        $this->rate(1, self::T0 + 1, 'Gast');   // placeholder → share guest_name
+        // Der Name im Request kommt vom Browser — mit hinterlegtem Namen zählt nur der
+        $this->rate(1, self::T0 + 1, 'Gast');
         $this->rate(2, self::T0 + 2, 'Bob');
-        $this->rate(3, self::T0 + 3, 'Bob');
+        $this->rate(3, self::T0 + 3, 'Mallory' . random_int(0, 9999));
         $this->rate(4, self::T0 + 4, 'Jane');
+
+        $this->assertSame(1, $this->scheduleCalls);
+        $this->runDueJobs(self::T0 + 10 + GuestActivityNotifier::QUIET_SECONDS);
+
+        $this->assertSame(['Jane' => 4], array_column($this->sent, 'count', 'guest'));
+    }
+
+    public function testSeparateGuestsWithoutStoredName(): void
+    {
+        $share = ['guest_name' => null] + self::SHARE;
+        $this->rate(1, self::T0 + 1, 'Gast', $share);   // Platzhalter → unbekannter Gast
+        $this->rate(2, self::T0 + 2, 'Bob', $share);
+        $this->rate(3, self::T0 + 3, 'Bob', $share);
+        $this->rate(4, self::T0 + 4, 'Jane', $share);
 
         $this->runDueJobs(self::T0 + 10 + GuestActivityNotifier::QUIET_SECONDS);
 
-        $byGuest = array_column($this->sent, 'count', 'guest');
-        $this->assertSame(['Jane' => 2, 'Bob' => 2], $byGuest);
+        $this->assertSame(['' => 1, 'Bob' => 2, 'Jane' => 1], array_column($this->sent, 'count', 'guest'));
+    }
+
+    public function testManyGuestNamesAreFoldedIntoOneNotification(): void
+    {
+        // Ohne hinterlegten Namen: ein Skript schickt bei jedem Klick einen neuen Namen
+        $share = ['guest_name' => null] + self::SHARE;
+        for ($i = 1; $i <= 20; $i++) {
+            $this->rate($i, self::T0 + $i, "Gast{$i}x", $share);
+        }
+        $this->rate(21, self::T0 + 21, 'Gast1x', $share);  // bekannter Name behält seinen Topf
+
+        $this->assertSame(GuestActivityNotifier::MAX_GUESTS_PER_SHARE + 1, $this->scheduleCalls);
+        $this->runDueJobs(self::T0 + 30 + GuestActivityNotifier::QUIET_SECONDS);
+
+        $this->assertCount(GuestActivityNotifier::MAX_GUESTS_PER_SHARE + 1, $this->sent);
+        $many = array_values(array_filter($this->sent, fn($p) => $p['many']));
+        $this->assertCount(1, $many);
+        $this->assertSame(20 - GuestActivityNotifier::MAX_GUESTS_PER_SHARE, $many[0]['count']);
+        $this->assertSame('', $many[0]['guest']);
+        $this->assertSame(2, array_column($this->sent, 'count', 'guest')['Gast1x']);
+    }
+
+    public function testForgetShareRemovesRowsAndNotifications(): void
+    {
+        $this->rate(1, self::T0);
+        $this->runDueJobs(self::T0 + GuestActivityNotifier::QUIET_SECONDS);
+        $this->assertSame([['share', self::TOKEN]], $this->objects, 'Objekt-ID = Token');
+
+        $this->rate(2, self::T0 + 3600);
+        $this->notifier->forgetShare(self::OWNER, self::TOKEN);
+
+        $this->assertSame([], $this->rows);
+        $this->assertSame([['share', self::TOKEN]], $this->processed);
+
+        // noch eingeplanter Job findet nichts mehr
+        $this->runDueJobs(self::T0 + 3600 + GuestActivityNotifier::QUIET_SECONDS);
+        $this->assertCount(1, $this->sent);
     }
 
     public function testUnknownGuestIsShownAsEmptyName(): void
@@ -236,9 +315,9 @@ class GuestActivityNotifierTest extends TestCase
     public function testDeletedShareDropsRowsWithoutNotifying(): void
     {
         $this->rate(1, self::T0);
-        $this->rate(2, self::T0 + 500);  // guest still active when the job fires …
+        $this->rate(2, self::T0 + 500);  // Gast ist beim Job-Lauf noch aktiv …
         $this->share = null;
-        $this->runDueJobs(self::T0 + GuestActivityNotifier::QUIET_SECONDS);  // … but a gone share is not rescheduled
+        $this->runDueJobs(self::T0 + GuestActivityNotifier::QUIET_SECONDS);  // … ein gelöschter Share wird aber nicht neu eingeplant
 
         $this->assertSame([], $this->sent);
         $this->assertSame([], $this->rows);
@@ -248,7 +327,7 @@ class GuestActivityNotifierTest extends TestCase
     public function testRecordingErrorsDoNotBreakTheRating(): void
     {
         $this->storeFails = true;
-        $this->rate(1, self::T0);  // must not throw
+        $this->rate(1, self::T0);  // darf nicht werfen
 
         $this->assertSame([], $this->jobs);
     }
