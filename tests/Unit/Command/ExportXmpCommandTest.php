@@ -38,12 +38,17 @@ class ExportXmpCommandTest extends TestCase
     private array $applyResult = [];
     /** @var list<array> an compare() übergebene Settings */
     private array $seenSettings = [];
+    /** @var array<string, array> DB-Stand pro Datei-ID (Standard: 3★ Red) */
+    private array $db = [];
+    /** @var list<string> Dateien, die compare() gesehen hat */
+    private array $compared = [];
 
     protected function setUp(): void
     {
         $this->sync = $this->createMock(XmpSyncService::class);
         $this->sync->method('compare')->willReturnCallback(function (File $f, array $db, array $s) {
             $this->seenSettings[] = $s;
+            $this->compared[]     = $f->getName();
             return $this->compare[$f->getName()] ?? ['status' => XmpSyncService::RESULT_OK, 'diffs' => []];
         });
         $this->sync->method('apply')->willReturnCallback(
@@ -56,7 +61,10 @@ class ExportXmpCommandTest extends TestCase
 
         $this->tags = $this->createMock(TagService::class);
         $this->tags->method('getMetadataBatch')->willReturnCallback(
-            fn(array $ids) => array_fill_keys($ids, ['rating' => 3, 'color' => 'Red', 'pick' => 'none'])
+            fn(array $ids) => array_combine($ids, array_map(
+                fn(string $id) => $this->db[$id] ?? ['rating' => 3, 'color' => 'Red', 'pick' => 'none'],
+                $ids
+            ))
         );
 
         $this->settings = $this->createMock(UserSettings::class);
@@ -159,6 +167,20 @@ class ExportXmpCommandTest extends TestCase
 
         $this->assertSame([], $this->applied, 'never removes values that only the file has');
         $this->assertStringContainsString('0 exported, 1 up to date', $out);
+    }
+
+    public function testFilesWithoutStarRateValuesAreNotRead(): void
+    {
+        $this->listing($this->folder, [$this->file('a.jpg', 1), $this->file('b.jpg', 2), $this->file('c.jpg', 3)]);
+        $this->db['1'] = ['rating' => 0, 'color' => null, 'pick' => 'none'];
+        $this->db['2'] = ['rating' => 0, 'color' => null, 'pick' => 'reject'];
+        $this->compare['b.jpg'] = ['status' => 'ok', 'diffs' => ['pick' => self::diff('missing', 'reject', 'none')]];
+
+        $out = $this->export(['--overwrite' => true]);
+
+        $this->assertSame(['b.jpg', 'c.jpg'], $this->compared, 'a.jpg has nothing to export');
+        $this->assertSame([['b.jpg', true]], $this->applied);
+        $this->assertStringContainsString('1 exported, 1 up to date, 0 differ (kept, use --overwrite), 1 not rated in StarRate', $out);
     }
 
     public function testDryRunWritesNothing(): void

@@ -125,7 +125,7 @@ class ExportXmpCommand extends Command
         ];
 
         $counters = [
-            'exported' => 0, 'upToDate' => 0, 'different' => 0,
+            'exported' => 0, 'upToDate' => 0, 'different' => 0, 'unrated' => 0,
             'skipped' => 0, 'unsupported' => 0, 'errors' => 0,
         ];
 
@@ -134,11 +134,12 @@ class ExportXmpCommand extends Command
 
         $output->writeln(sprintf(
             '%s<comment>Done:</comment> %d exported, %d up to date, %d differ (kept, use --overwrite), '
-            . '%d skipped (unreadable values in file), %d unsupported, %d errors.',
+            . '%d not rated in StarRate, %d skipped (unreadable values in file), %d unsupported, %d errors.',
             $dryRun ? '[dry-run] ' : '',
             $counters['exported'],
             $counters['upToDate'],
             $counters['different'],
+            $counters['unrated'],
             $counters['skipped'],
             $counters['unsupported'],
             $counters['errors']
@@ -177,6 +178,12 @@ class ExportXmpCommand extends Command
             );
             foreach ($chunk as $file) {
                 $db = $meta[(string) $file->getId()] ?? ['rating' => 0, 'color' => null, 'pick' => 'none'];
+                // Ohne StarRate-Werte gibt es nichts zu exportieren (Werte nur in der
+                // Datei bleiben ohnehin stehen) — die Datei gar nicht erst lesen.
+                if ($db['rating'] === 0 && $db['color'] === null && $db['pick'] === 'none') {
+                    $counters['unrated']++;
+                    continue;
+                }
                 $this->processFile($file, $db, $settings, $output, $dryRun, $overwrite, $counters);
             }
         }
