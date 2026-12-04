@@ -136,7 +136,10 @@ class ExifService implements XmpStore
         if ($snapshot->content === null) {
             throw new \RuntimeException('JPEG snapshot has no content.');
         }
-        $file->putContent($this->writeMetadataToContent($snapshot->content, $rating, $label, $pick, $lang));
+        // Strikt wie beim Sidecar: export-xmp verspricht, nie etwas zu entfernen. Lässt
+        // sich das vorhandene XMP nicht sicher patchen, bleibt die Datei unberührt
+        // (apply() zählt sie als Fehler), statt durch ein frisches Paket ersetzt zu werden.
+        $file->putContent($this->writeMetadataToContent($snapshot->content, $rating, $label, $pick, $lang, strict: true));
     }
 
     /**
@@ -188,6 +191,11 @@ class ExifService implements XmpStore
     /**
      * Schreibt Metadaten in rohen JPEG-Inhalt und gibt den aktualisierten Inhalt zurück.
      * Alle anderen XMP-Felder bleiben erhalten. Hauptsächlich für Tests.
+     *
+     * $strict: ein vorhandenes XMP, das sich nicht sicher patchen lässt, wird nicht
+     * durch ein frisches Paket ersetzt, sondern es wird eine Exception geworfen.
+     *
+     * @throws \RuntimeException
      */
     public function writeMetadataToContent(
         string $content,
@@ -195,6 +203,7 @@ class ExifService implements XmpStore
         ?string $label = null,
         ?string $pick = null,
         string $lang = XmpService::LABEL_LANG_EN,
+        bool $strict = false,
     ): string {
         $this->validateInputs($rating, $label, $pick);
 
@@ -202,7 +211,7 @@ class ExifService implements XmpStore
             throw new \RuntimeException('Content is not a valid JPEG.');
         }
 
-        return $this->applyMetadataToContent($content, $rating, $label, $pick, $lang);
+        return $this->applyMetadataToContent($content, $rating, $label, $pick, $lang, $strict);
     }
 
     /**
@@ -261,13 +270,13 @@ class ExifService implements XmpStore
      * Wendet Rating, Label und Pick auf JPEG-Inhalt an.
      * Vorhandene XMP-Felder (Lightroom-Metadaten etc.) bleiben erhalten.
      */
-    private function applyMetadataToContent(string $content, ?int $rating, ?string $label, ?string $pick, string $lang): string
+    private function applyMetadataToContent(string $content, ?int $rating, ?string $label, ?string $pick, string $lang, bool $strict = false): string
     {
         // Ausgangswerte inkl. EXIF-Rating: ein reines Farb-/Pick-Update auf einem JPEG
         // mit In-Kamera-Rating übernimmt dessen Sterne ins XMP, statt sie mit
         // xmp:Rating="0" zu verdecken.
         $block  = $this->extractXmpBlock($content);
-        $newXmp = $this->applyMetadataToXmp($block, $rating, $label, $pick, $lang, existing: $this->readCombined($content, $block));
+        $newXmp = $this->applyMetadataToXmp($block, $rating, $label, $pick, $lang, $strict, $this->readCombined($content, $block));
         return $this->embedXmpInJpeg($content, $newXmp);
     }
 
@@ -386,7 +395,7 @@ class ExifService implements XmpStore
             $count
         );
 
-        // Strikt (RAW-Sidecar): nie ersetzen — das Paket kann eine Lightroom-Entwicklung
+        // Strikt (RAW-Sidecar, export-xmp): nie ersetzen — das Paket kann eine Lightroom-Entwicklung
         // enthalten. Lieber gar nicht schreiben als Entwicklungseinstellungen verlieren.
         if ($strict && ($injected === null || $count === 0 || $pcreFailed)) {
             throw new \RuntimeException('XMP packet could not be patched safely; left untouched.');

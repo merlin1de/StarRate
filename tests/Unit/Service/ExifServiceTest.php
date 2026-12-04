@@ -238,6 +238,23 @@ class ExifServiceTest extends TestCase
         $this->service->writeMetadataToContent('not-a-jpeg', 1, null);
     }
 
+    public function testStrictWriteNeverReplacesUnpatchableXmp(): void
+    {
+        // XMP ohne rdf:Description: lenient baut ein frisches Paket, strict wirft
+        $packet  = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            . '<custom:Note xmlns:custom="http://example.com/ns/">keep me</custom:Note></rdf:RDF></x:xmpmeta>';
+        $payload = "http://ns.adobe.com/xap/1.0/\x00" . $packet;
+        $jpeg    = $this->makeMinimalJpeg();
+        $jpeg    = substr($jpeg, 0, 2) . "\xFF\xE1" . pack('n', strlen($payload) + 2) . $payload . substr($jpeg, 2);
+
+        $lenient = $this->service->writeMetadataToContent($jpeg, 3, null);
+        $this->assertSame(3, $this->service->readMetadataFromContent($lenient)['rating']);
+        $this->assertStringNotContainsString('keep me', $lenient);
+
+        $this->expectException(\RuntimeException::class);
+        $this->service->writeMetadataToContent($jpeg, 3, null, strict: true);
+    }
+
     // ─── Tests: Erhalt externer XMP-Felder (Issue #16) ───────────────────────
 
     /**

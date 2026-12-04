@@ -226,6 +226,9 @@ XMP;
 
     public function testColourOnlyExportKeepsExifOnlyRating(): void
     {
+        if (!function_exists('exif_read_data')) {
+            $this->markTestSkipped('PHP exif extension not available');
+        }
         // JPEG nur mit EXIF-Rating 3, ohne XMP; StarRate hat nur die Farbe
         $content = self::withExifRating(self::baseJpeg(), 3);
         $file    = $this->jpeg($content);
@@ -237,6 +240,27 @@ XMP;
         $this->assertSame('written', $this->sync->apply($file, $db, self::SETTINGS, ['rating', 'color', 'pick'], false));
         $this->assertStringContainsString('xmp:Rating="3"', $content, 'EXIF stars must not be hidden by Rating="0"');
         $this->assertStringContainsString('xmp:Label="Blue"', $content);
+    }
+
+    public function testJpegXmpThatCannotBePatchedIsNeverReplaced(): void
+    {
+        // XMP ohne rdf:Description: der normale (lenient) Schreibweg würde ein frisches
+        // Paket bauen und den Rest verlieren — der Export lässt die Datei unberührt.
+        $packet = <<<XMP
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <custom:Note xmlns:custom="http://example.com/ns/">keep me</custom:Note>
+ </rdf:RDF>
+</x:xmpmeta>
+XMP;
+        $content  = self::withXmp(self::baseJpeg(), $packet);
+        $original = $content;
+        $file     = $this->jpeg($content);
+        $db       = ['rating' => 4, 'color' => null, 'pick' => 'none'];
+
+        $this->assertSame('missing', $this->sync->compare($file, $db, self::SETTINGS)['diffs']['rating']['kind']);
+        $this->assertSame('failed', $this->sync->apply($file, $db, self::SETTINGS, ['rating', 'color', 'pick'], false));
+        $this->assertSame($original, $content);
     }
 
     public function testXmpBeyondFirst256KbIsSeenAndKept(): void

@@ -17,7 +17,7 @@ final class XmpSnapshot
      *                              null = es gibt (noch) kein Sidecar
      * @param string      $packet   Das XMP-Paket daraus ('' wenn keins)
      * @param array{rating: int, label: string|null, pick: string} $metadata  Was StarRate darin liest
-     *                              (beim JPEG inkl. EXIF-Rating, wenn das XMP leer ist)
+     *                              (beim JPEG inkl. EXIF-Rating, wenn das XMP kein xmp:Rating hat)
      */
     public function __construct(
         public readonly ?string $content,
