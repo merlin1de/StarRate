@@ -90,10 +90,12 @@ class GuestActivityNotifier
 
         // Erst die Zeilen löschen, dann melden: scheitert danach etwas, plant der Job
         // sich zwar neu, findet aber nichts mehr. Lieber eine Meldung verpassen, als
-        // dieselbe Meldung zweimal schicken.
-        $this->store->deleteUpTo($token, $guest, $summary['last_at']);
+        // dieselbe Meldung zweimal schicken. Löscht der DELETE nichts, hat ein parallel
+        // laufender Job (z.B. Wiederholung + neuer Job in zwei Cron-Prozessen) die
+        // Zeilen schon übernommen und meldet selbst.
+        $deleted = $this->store->deleteUpTo($token, $guest, $summary['last_at']);
 
-        if ($share !== null && $this->isEnabled($summary['owner_id'])) {
+        if ($deleted > 0 && $share !== null && $this->isEnabled($summary['owner_id'])) {
             $this->notify($summary['owner_id'], $share, $guest, $summary['count'], $summary['last_at']);
         }
     }

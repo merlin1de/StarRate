@@ -89,11 +89,13 @@ class GuestActivityStore
     /**
      * Gemeldete Zeilen löschen. Nur bis $lastAt, damit Bewertungen, die während
      * des Job-Laufs dazukamen, für die nächste Meldung erhalten bleiben.
+     *
+     * @return int Anzahl gelöschter Zeilen (0 = ein paralleler Lauf war schneller)
      */
-    public function deleteUpTo(string $token, string $guest, int $lastAt): void
+    public function deleteUpTo(string $token, string $guest, int $lastAt): int
     {
         $qb = $this->db->getQueryBuilder();
-        $qb->delete(self::TABLE)
+        return $qb->delete(self::TABLE)
             ->where($qb->expr()->eq('token', $qb->createNamedParameter($token)))
             ->andWhere($qb->expr()->eq('guest_name', $qb->createNamedParameter($guest)))
             ->andWhere($qb->expr()->lte('last_at', $qb->createNamedParameter($lastAt, IQueryBuilder::PARAM_INT)))

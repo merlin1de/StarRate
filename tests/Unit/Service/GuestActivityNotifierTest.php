@@ -38,6 +38,7 @@ class GuestActivityNotifierTest extends TestCase
     private ?array $share = self::SHARE;
     private bool $storeFails = false;
     private bool $notifyFails = false;
+    private bool $concurrentDelete = false;
     /** @var array<int,array> */
     private array $sent = [];
     /** @var list<array{0: string, 1: string}> setObject()-Aufrufe */
@@ -86,12 +87,18 @@ class GuestActivityNotifierTest extends TestCase
                 }
             }
         });
-        $store->method('deleteUpTo')->willReturnCallback(function (string $token, string $guest, int $lastAt): void {
+        $store->method('deleteUpTo')->willReturnCallback(function (string $token, string $guest, int $lastAt): int {
+            if ($this->concurrentDelete) {
+                return 0;  // ein paralleler Lauf hat die Zeilen schon gelöscht
+            }
+            $n = 0;
             foreach ($this->rowsOf($token, $guest) as $key => [, $at]) {
                 if ($at <= $lastAt) {
                     unset($this->rows[$key]);
+                    $n++;
                 }
             }
+            return $n;
         });
 
         $jobList = $this->createMock(IJobList::class);
@@ -270,6 +277,17 @@ class GuestActivityNotifierTest extends TestCase
 
         $this->notifyFails = false;
         $this->notifier->process($this->share, self::TOKEN, 'Jane');
+        $this->assertSame([], $this->sent);
+    }
+
+    public function testParallelRunThatDeletedNothingDoesNotNotify(): void
+    {
+        // Zwei Cron-Prozesse laufen gleichzeitig für denselben Topf: nur der, dessen
+        // DELETE die Zeilen erwischt, meldet
+        $this->rate(1, self::T0);
+        $this->concurrentDelete = true;
+        $this->runDueJobs(self::T0 + GuestActivityNotifier::QUIET_SECONDS);
+
         $this->assertSame([], $this->sent);
     }
 
