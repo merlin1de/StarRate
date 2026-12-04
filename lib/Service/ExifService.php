@@ -101,13 +101,7 @@ class ExifService implements XmpStore
             if ($header === false || !$this->isJpeg($header)) {
                 return self::emptyResult();
             }
-            $xmp = $this->readXmpFromContent($header);
-            // EXIF-Fallback nur wenn das XMP komplett leer war — sonst überschreiben
-            // wir z.B. einen vorhandenen Pick-Wert mit dem leeren EXIF-Default.
-            if ($xmp['rating'] === 0 && $xmp['label'] === null && $xmp['pick'] === 'none') {
-                return $this->readExifRatingFromContent($header);
-            }
-            return $xmp;
+            return $this->readCombined($header, $this->extractXmpBlock($header));
         } catch (\Exception $e) {
             $this->logger->warning("StarRate: failed to read metadata from {$file->getName()}: " . $e->getMessage());
             return self::emptyResult();
@@ -155,11 +149,34 @@ class ExifService implements XmpStore
         if (!$this->isJpeg($content)) {
             return self::emptyResult();
         }
-        $xmp = $this->readXmpFromContent($content);
-        if ($xmp['rating'] === 0 && $xmp['label'] === null && $xmp['pick'] === 'none') {
-            return $this->readExifRatingFromContent($content);
+        return $this->readCombined($content, $this->extractXmpBlock($content));
+    }
+
+    /**
+     * XMP und EXIF feldweise zusammenführen: Label und Pick kommen nur aus dem XMP,
+     * das Rating aus dem XMP, sobald dort ein xmp:Rating steht (auch "0"), sonst
+     * aus dem EXIF (z.B. In-Kamera-Rating).
+     *
+     * Ein vorhandenes xmp:Rating="0" ist eine Aussage („keine Sterne“, z.B. in
+     * StarRate zurückgesetzt) und darf nicht wieder vom EXIF-Rating überdeckt
+     * werden — StarRate schreibt nie ins EXIF.
+     *
+     * @return array{rating: int, label: string|null, pick: string}
+     */
+    private function readCombined(string $content, ?string $xmpBlock): array
+    {
+        $xmp = $xmpBlock !== null ? $this->parseXmp($xmpBlock) : self::emptyResult();
+        if ($xmpBlock !== null && self::hasXmpRating($xmpBlock)) {
+            return $xmp;
         }
+        $xmp['rating'] = $this->readExifRatingFromContent($content)['rating'];
         return $xmp;
+    }
+
+    /** Steht im XMP überhaupt ein xmp:Rating (Attribut oder Element, auch xap:)? */
+    private static function hasXmpRating(string $xmp): bool
+    {
+        return preg_match('/(?:xmp|xap):Rating\b/', $xmp) === 1;
     }
 
     /** @return array{rating: int, label: string|null, pick: string} */
@@ -246,7 +263,11 @@ class ExifService implements XmpStore
      */
     private function applyMetadataToContent(string $content, ?int $rating, ?string $label, ?string $pick, string $lang): string
     {
-        $newXmp = $this->applyMetadataToXmp($this->extractXmpBlock($content), $rating, $label, $pick, $lang);
+        // Ausgangswerte inkl. EXIF-Rating: ein reines Farb-/Pick-Update auf einem JPEG
+        // mit In-Kamera-Rating übernimmt dessen Sterne ins XMP, statt sie mit
+        // xmp:Rating="0" zu verdecken.
+        $block  = $this->extractXmpBlock($content);
+        $newXmp = $this->applyMetadataToXmp($block, $rating, $label, $pick, $lang, existing: $this->readCombined($content, $block));
         return $this->embedXmpInJpeg($content, $newXmp);
     }
 
@@ -254,9 +275,9 @@ class ExifService implements XmpStore
      * Wendet Rating, Label und Pick auf einen XMP-Block an (null = neues Paket bauen).
      * $strict: ein vorhandener Block wird nie durch ein frisches Paket ersetzt.
      */
-    private function applyMetadataToXmp(?string $xmpBlock, ?int $rating, ?string $label, ?string $pick, string $lang, bool $strict = false): string
+    private function applyMetadataToXmp(?string $xmpBlock, ?int $rating, ?string $label, ?string $pick, string $lang, bool $strict = false, ?array $existing = null): string
     {
-        $existing = $xmpBlock !== null ? $this->parseXmp($xmpBlock) : self::emptyResult();
+        $existing ??= $xmpBlock !== null ? $this->parseXmp($xmpBlock) : self::emptyResult();
         $merged   = $this->mergeXmpData($existing, $rating, $label, $pick);
 
         return $xmpBlock !== null
@@ -382,22 +403,7 @@ class ExifService implements XmpStore
     // ─── XMP lesen ────────────────────────────────────────────────────────────
 
     /**
-     * Extrahiert Rating, Label und Pick aus dem JPEG-Inhalt.
-     *
-     * @return array{rating: int, label: string|null, pick: string}
-     */
-    private function readXmpFromContent(string $content): array
-    {
-        $xmpBlock = $this->extractXmpBlock($content);
-        if ($xmpBlock === null) {
-            return self::emptyResult();
-        }
-
-        return $this->parseXmp($xmpBlock);
-    }
-
-    /**
-     * Liest EXIF-Rating als Fallback wenn kein XMP vorhanden (z.B. digiKam-Bilder).
+     * Liest das EXIF-Rating (Fallback, wenn das XMP kein xmp:Rating hat).
      * EXIF kennt kein Farb-Label und kein Pick-Flag — beide bleiben Default.
      *
      * @return array{rating: int, label: string|null, pick: string}
