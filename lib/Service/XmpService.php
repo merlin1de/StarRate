@@ -134,6 +134,103 @@ XMP;
     }
 
     /**
+     * Felder, die StarRate beim Patchen nicht verlustfrei schreiben kann — z.B.
+     * xmp:Rating="-1" (alter Lightroom-Reject), ein eigenes Label-Set („To Print“),
+     * ein unbekannter xmpDM:pick-Wert oder ein xmpDM:good ohne xmpDM:pick.
+     * Der Patch (ExifService::patchXmpString) entfernt jedes Vorkommen dieser Felder in
+     * allen rdf:Description-Blöcken und schreibt genau einen Wert zurück. Deshalb wird
+     * hier jedes Vorkommen geprüft (preg_match_all), und auch zwei verschiedene lesbare
+     * Werte in verschiedenen Blöcken gelten als unlesbar — einer ginge sonst verloren.
+     * Wer nicht löschen darf (z.B. occ starrate:export-xmp), muss solche Dateien auslassen.
+     *
+     * @return list<'rating'|'color'|'pick'>
+     */
+    public function unreadableFields(string $xmp): array
+    {
+        if (trim($xmp) === '') {
+            return [];
+        }
+        $out = [];
+
+        $ratings = self::allValues($xmp, 'Rating', '(?:xmp|xap)');
+        foreach ($ratings as $v) {
+            if (!preg_match('/^[0-5]$/', $v)) {
+                $out[] = 'rating';
+                break;
+            }
+        }
+        if (!in_array('rating', $out, true) && count(array_unique(array_map('intval', $ratings))) > 1) {
+            $out[] = 'rating';
+        }
+
+        // Label: xmp:Label und photoshop:LabelColor werden beide gelöscht und neu geschrieben.
+        // digiKam:ColorLabel lässt der Patch stehen — zählt nur, wenn sonst nichts lesbar ist.
+        $labels = [];
+        $labelUnreadable = false;
+        foreach ([['Label', '(?:xmp|xap)'], ['LabelColor', 'photoshop']] as [$name, $ns]) {
+            foreach (self::allValues($xmp, $name, $ns) as $v) {
+                $v = trim($v);
+                if ($v === '' || $v === '0') {
+                    continue;
+                }
+                $resolved = $this->resolveLabel($v);
+                if ($resolved === null) {
+                    $labelUnreadable = true;
+                } else {
+                    $labels[$resolved] = true;
+                }
+            }
+        }
+        if (!$labelUnreadable && $labels === []) {
+            foreach (self::allValues($xmp, 'ColorLabel', 'digiKam') as $v) {
+                $v = trim($v);
+                if ($v !== '' && $v !== '0' && $this->parseXmpContent($xmp)['label'] === null) {
+                    $labelUnreadable = true;
+                }
+            }
+        }
+        if ($labelUnreadable || count($labels) > 1) {
+            $out[] = 'color';
+        }
+
+        // Pick: xmpDM:pick und xmpDM:good werden beide gelöscht. xmpDM:good allein
+        // (ohne xmpDM:pick) liest StarRate nicht → würde stillschweigend verschwinden.
+        $picks = self::allValues($xmp, 'pick', 'xmpDM');
+        $pickUnreadable = false;
+        foreach ($picks as $v) {
+            if (!preg_match('/^(-1|0|1)$/', $v)) {
+                $pickUnreadable = true;
+            }
+        }
+        $goods = self::allValues($xmp, 'good', 'xmpDM');
+        if ($pickUnreadable
+            || count(array_unique($picks)) > 1
+            || ($goods !== [] && $picks === [])) {
+            $out[] = 'pick';
+        }
+        return $out;
+    }
+
+    /**
+     * Alle Werte eines XMP-Felds, als Attribut (ns:Name="…") und als Element (<ns:Name>…</ns:Name>).
+     *
+     * @return list<string>
+     */
+    private static function allValues(string $xmp, string $name, string $ns): array
+    {
+        $values = [];
+        if (preg_match_all('/\b' . $ns . ':' . $name . '\s*=\s*(?:"([^"]*)"|\'([^\']*)\')/', $xmp, $m, PREG_SET_ORDER)) {
+            foreach ($m as $hit) {
+                $values[] = ($hit[1] ?? '') !== '' ? $hit[1] : ($hit[2] ?? '');
+            }
+        }
+        if (preg_match_all('/<' . $ns . ':' . $name . '>([^<]*)<\//', $xmp, $m)) {
+            array_push($values, ...$m[1]);
+        }
+        return $values;
+    }
+
+    /**
      * Parst einen XMP-String und gibt Rating + Label + Pick zurück.
      *
      * Rating-Auflösung:

@@ -20,6 +20,30 @@ interface XmpStore
     public function readMetadata(File $file): array;
 
     /**
+     * Liest den XMP-Stand einmal vollständig (beim JPEG die ganze Datei, nicht nur
+     * den Header) — für Abläufe, die vergleichen und danach genau diesen Stand
+     * patchen (occ starrate:export-xmp).
+     *
+     * @throws \RuntimeException wenn nicht gelesen werden kann — nie „leer“ melden
+     */
+    public function readSnapshot(File $file): XmpSnapshot;
+
+    /**
+     * Patcht $snapshot (nicht die Datei neu lesen) und schreibt das Ergebnis.
+     * Alle drei Werte sind explizit; nichts wird aus der DB aufgefüllt.
+     *
+     * @throws \RuntimeException wenn nicht geschrieben werden kann
+     */
+    public function writeSnapshot(
+        File $file,
+        XmpSnapshot $snapshot,
+        int $rating,
+        string $label,
+        string $pick,
+        string $lang = XmpService::LABEL_LANG_EN,
+    ): void;
+
+    /**
      * null = Feld unverändert lassen, '' (Label) bzw. 'none' (Pick) = entfernen.
      *
      * @throws \RuntimeException wenn nicht geschrieben werden kann

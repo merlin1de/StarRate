@@ -13,6 +13,7 @@ use OCP\Files\File;
 use OCP\Files\Folder;
 use OCP\Files\IRootFolder;
 use OCP\Files\NotFoundException;
+use OCP\IUserManager;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
@@ -37,6 +38,7 @@ class ImportXmpCommand extends Command
         private readonly ExifService    $exifService,
         private readonly TagService     $tagService,
         private readonly SidecarService $sidecarService,
+        private readonly IUserManager   $userManager,
     ) {
         parent::__construct();
     }
@@ -95,6 +97,11 @@ class ImportXmpCommand extends Command
 
         if (!$userId) {
             $output->writeln('<error>--user is required</error>');
+            return Command::FAILURE;
+        }
+
+        if (!$this->userManager->userExists($userId)) {
+            $output->writeln("<error>User not found: {$userId}</error>");
             return Command::FAILURE;
         }
 

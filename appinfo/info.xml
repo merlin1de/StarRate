@@ -32,6 +32,7 @@ Rate photos with 1–5 stars and color labels, flag picks and rejects with keybo
 - Configurable XMP label language: Lightroom (German localization) or Bridge / digiKam / English tools
 - Self-healing XMP read on loupe open — externally-edited files (Lightroom, digiKam) sync their new ratings the next time you click into them, no manual `occ` run needed
 - Import existing XMP ratings from Lightroom/digiKam via `occ starrate:import-xmp` (with `--recursive` for whole folder trees)
+- Write StarRate ratings back into the files via `occ starrate:export-xmp` — embedded XMP for JPEGs, sidecars for RAWs; fills in missing values, `--overwrite` also replaces different ones
 - Comments on individual images — for client feedback rounds or personal notes, optional in guest galleries
 - Export the rating list as CSV (filename, stars, color, pick/reject) — download or copy to clipboard
 - Download original images — a single image from the loupe, or the whole selection as a ZIP; available to logged-in users and, per share, to guests
@@ -70,6 +71,7 @@ Bilder mit 1–5 Sternen und Farb-Labels bewerten, Picks und Rejects per Tastatu
 - Konfigurierbare XMP-Label-Sprache: Lightroom (deutsche Lokalisierung) oder Bridge / digiKam / englische Tools
 - Selbstheilender XMP-Read beim Loupe-Open — extern bearbeitete Dateien (Lightroom, digiKam) synchronisieren ihre neuen Bewertungen beim nächsten Klick darauf, ohne manuellen `occ`-Lauf
 - Import bestehender XMP-Bewertungen aus Lightroom/digiKam via `occ starrate:import-xmp` (mit `--recursive` für ganze Ordnerbäume)
+- StarRate-Bewertungen zurück in die Dateien schreiben via `occ starrate:export-xmp` — eingebettetes XMP bei JPEGs, Sidecars bei RAWs; ergänzt fehlende Werte, `--overwrite` ersetzt auch abweichende
 - Kommentare zu einzelnen Bildern — für Kundenfeedback oder persönliche Notizen, optional in Gast-Galerien
 - Bewertungsliste als CSV exportieren (Dateiname, Sterne, Farbe, Pick/Reject) — herunterladen oder in die Zwischenablage
 - Original-Bilder herunterladen — Einzelbild aus der Loupe oder die ganze Auswahl als ZIP; für eingeloggte User und, pro Share, für Gäste
@@ -142,6 +144,7 @@ Bilder mit 1–5 Sternen und Farb-Labels bewerten, Picks und Rejects per Tastatu
 
     <commands>
         <command>OCA\StarRate\Command\ImportXmpCommand</command>
+        <command>OCA\StarRate\Command\ExportXmpCommand</command>
         <command>OCA\StarRate\Command\HealGuestXmpCommand</command>
     </commands>
 

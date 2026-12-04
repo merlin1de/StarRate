@@ -238,6 +238,23 @@ class ExifServiceTest extends TestCase
         $this->service->writeMetadataToContent('not-a-jpeg', 1, null);
     }
 
+    public function testStrictWriteNeverReplacesUnpatchableXmp(): void
+    {
+        // XMP ohne rdf:Description: lenient baut ein frisches Paket, strict wirft
+        $packet  = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            . '<custom:Note xmlns:custom="http://example.com/ns/">keep me</custom:Note></rdf:RDF></x:xmpmeta>';
+        $payload = "http://ns.adobe.com/xap/1.0/\x00" . $packet;
+        $jpeg    = $this->makeMinimalJpeg();
+        $jpeg    = substr($jpeg, 0, 2) . "\xFF\xE1" . pack('n', strlen($payload) + 2) . $payload . substr($jpeg, 2);
+
+        $lenient = $this->service->writeMetadataToContent($jpeg, 3, null);
+        $this->assertSame(3, $this->service->readMetadataFromContent($lenient)['rating']);
+        $this->assertStringNotContainsString('keep me', $lenient);
+
+        $this->expectException(\RuntimeException::class);
+        $this->service->writeMetadataToContent($jpeg, 3, null, strict: true);
+    }
+
     // ─── Tests: Erhalt externer XMP-Felder (Issue #16) ───────────────────────
 
     /**
@@ -732,5 +749,73 @@ class ExifServiceTest extends TestCase
 
         // Das Fixture hat Rating 4 und Label "Green" (laut Fixture-Aufbau)
         $this->assertGreaterThan(0, $result['rating']);
+    }
+    // ─── Tests: EXIF-Rating (In-Kamera) feldweise mit XMP ─────────────────────
+
+    /** EXIF-APP1 nur mit IFD0-Tag 0x4746 (Rating), direkt nach SOI. */
+    private static function withExifRating(string $jpeg, int $rating): string
+    {
+        $tiff    = "II*\x00" . pack('V', 8) . pack('v', 1) . pack('vvVv', 0x4746, 3, 1, $rating) . "\x00\x00" . pack('V', 0);
+        $payload = "Exif\x00\x00" . $tiff;
+        return substr($jpeg, 0, 2) . "\xFF\xE1" . pack('n', strlen($payload) + 2) . $payload . substr($jpeg, 2);
+    }
+
+    private function requireExif(): void
+    {
+        if (!function_exists('exif_read_data')) {
+            $this->markTestSkipped('PHP-Erweiterung exif fehlt');
+        }
+    }
+
+    public function testExifOnlyRatingIsRead(): void
+    {
+        $this->requireExif();
+        $content = self::withExifRating($this->makeMinimalJpeg(), 3);
+
+        $this->assertSame(3, $this->service->readMetadataFromContent($content)['rating']);
+        $this->assertSame(3, $this->service->readMetadata($this->makeFileMock($content))['rating']);
+    }
+
+    public function testExifRatingFillsXmpWithoutRatingField(): void
+    {
+        $this->requireExif();
+        // XMP nur mit Pick (z.B. aus einem anderen Tool), Sterne nur im EXIF
+        $packet  = "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>"
+                 . "<rdf:Description rdf:about='' xmlns:xmpDM='http://ns.adobe.com/xmp/1.0/DynamicMedia/' xmpDM:pick=\"1\"/>"
+                 . "</rdf:RDF></x:xmpmeta>";
+        $payload = "http://ns.adobe.com/xap/1.0/\x00" . $packet;
+        $jpeg    = $this->makeMinimalJpeg();
+        $content = substr($jpeg, 0, 2) . "\xFF\xE1" . pack('n', strlen($payload) + 2) . $payload . substr($jpeg, 2);
+        $content = self::withExifRating($content, 4);
+
+        $result = $this->service->readMetadataFromContent($content);
+        $this->assertSame(4, $result['rating']);
+        $this->assertSame('pick', $result['pick']);
+    }
+
+    public function testExplicitXmpRatingZeroWinsOverExif(): void
+    {
+        $this->requireExif();
+        // In StarRate alles zurückgesetzt: xmp:Rating="0" ist eine Aussage — die
+        // In-Kamera-Sterne dürfen beim nächsten Lesen nicht wieder auftauchen.
+        $content = self::withExifRating($this->makeMinimalJpeg(), 3);
+        $content = $this->service->writeMetadataToContent($content, 0, '', 'none');
+
+        $result = $this->service->readMetadataFromContent($content);
+        $this->assertSame(0, $result['rating']);
+        $this->assertNull($result['label']);
+        $this->assertSame('none', $result['pick']);
+    }
+
+    public function testColourOnlyWriteKeepsExifRating(): void
+    {
+        $this->requireExif();
+        $content = self::withExifRating($this->makeMinimalJpeg(), 3);
+        $content = $this->service->writeMetadataToContent($content, null, 'Red');
+
+        $this->assertStringContainsString('xmp:Rating="3"', $content, 'EXIF-Sterne dürfen nicht durch Rating="0" verdeckt werden');
+        $result = $this->service->readMetadataFromContent($content);
+        $this->assertSame(3, $result['rating']);
+        $this->assertSame('Red', $result['label']);
     }
 }

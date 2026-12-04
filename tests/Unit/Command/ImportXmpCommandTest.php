@@ -14,6 +14,7 @@ use Psr\Log\LoggerInterface;
 use OCP\Files\File;
 use OCP\Files\Folder;
 use OCP\Files\IRootFolder;
+use OCP\IUserManager;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -92,9 +93,16 @@ class ImportXmpCommandTest extends TestCase
         $this->folder->method('getDirectoryListing')->willReturn($files);
     }
 
+    private function users(bool $exists = true): IUserManager
+    {
+        $users = $this->createMock(IUserManager::class);
+        $users->method('userExists')->willReturn($exists);
+        return $users;
+    }
+
     private function import(array $options = []): string
     {
-        $tester = new CommandTester(new ImportXmpCommand($this->root, $this->exif, $this->tags, $this->sidecars));
+        $tester = new CommandTester(new ImportXmpCommand($this->root, $this->exif, $this->tags, $this->sidecars, $this->users()));
         $tester->execute(
             ['nc-path' => '/Photos', '--user' => 'admin'] + $options,
             ['verbosity' => OutputInterface::VERBOSITY_VERBOSE]
@@ -268,10 +276,22 @@ XMP;
         $logger = $this->createMock(LoggerInterface::class);
         $exif   = new ExifService(new XmpService(), $logger);
         $tester = new CommandTester(new ImportXmpCommand(
-            $this->root, $exif, $this->tags, new SidecarService($exif, $this->tags, $logger)
+            $this->root, $exif, $this->tags, new SidecarService($exif, $this->tags, $logger), $this->users()
         ));
         $tester->execute(['nc-path' => '/Photos', '--user' => 'admin']);
 
         $this->assertSame([['27', ['rating' => 3, 'color' => 'Red', 'pick' => 'pick']]], $this->written);
+    }
+
+    public function testUnknownUserFailsWithoutStackTrace(): void
+    {
+        $this->root->expects($this->never())->method('getUserFolder');
+        $tester = new CommandTester(new ImportXmpCommand(
+            $this->root, $this->exif, $this->tags, $this->sidecars, $this->users(false)
+        ));
+        $tester->execute(['nc-path' => '/Photos', '--user' => 'admni']);
+
+        $this->assertSame(1, $tester->getStatusCode());
+        $this->assertStringContainsString('User not found: admni', $tester->getDisplay());
     }
 }

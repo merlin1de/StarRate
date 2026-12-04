@@ -101,17 +101,45 @@ class ExifService implements XmpStore
             if ($header === false || !$this->isJpeg($header)) {
                 return self::emptyResult();
             }
-            $xmp = $this->readXmpFromContent($header);
-            // EXIF-Fallback nur wenn das XMP komplett leer war — sonst überschreiben
-            // wir z.B. einen vorhandenen Pick-Wert mit dem leeren EXIF-Default.
-            if ($xmp['rating'] === 0 && $xmp['label'] === null && $xmp['pick'] === 'none') {
-                return $this->readExifRatingFromContent($header);
-            }
-            return $xmp;
+            return $this->readCombined($header, $this->extractXmpBlock($header));
         } catch (\Exception $e) {
             $this->logger->warning("StarRate: failed to read metadata from {$file->getName()}: " . $e->getMessage());
             return self::emptyResult();
         }
+    }
+
+    /**
+     * Ganze Datei einmal lesen — anders als readMetadata() ohne 256-KB-Grenze und
+     * ohne Fehler zu verschlucken. Der spätere Patch arbeitet auf denselben Bytes.
+     */
+    public function readSnapshot(File $file): XmpSnapshot
+    {
+        $content = $file->getContent();
+        if (!is_string($content) || !$this->isJpeg($content)) {
+            throw new \RuntimeException('Not a readable JPEG file: ' . $file->getName());
+        }
+        return new XmpSnapshot(
+            $content,
+            $this->extractXmpBlock($content) ?? '',
+            $this->readMetadataFromContent($content),
+        );
+    }
+
+    public function writeSnapshot(
+        File $file,
+        XmpSnapshot $snapshot,
+        int $rating,
+        string $label,
+        string $pick,
+        string $lang = XmpService::LABEL_LANG_EN,
+    ): void {
+        if ($snapshot->content === null) {
+            throw new \RuntimeException('JPEG snapshot has no content.');
+        }
+        // Strikt wie beim Sidecar: export-xmp verspricht, nie etwas zu entfernen. Lässt
+        // sich das vorhandene XMP nicht sicher patchen, bleibt die Datei unberührt
+        // (apply() zählt sie als Fehler), statt durch ein frisches Paket ersetzt zu werden.
+        $file->putContent($this->writeMetadataToContent($snapshot->content, $rating, $label, $pick, $lang, strict: true));
     }
 
     /**
@@ -124,11 +152,34 @@ class ExifService implements XmpStore
         if (!$this->isJpeg($content)) {
             return self::emptyResult();
         }
-        $xmp = $this->readXmpFromContent($content);
-        if ($xmp['rating'] === 0 && $xmp['label'] === null && $xmp['pick'] === 'none') {
-            return $this->readExifRatingFromContent($content);
+        return $this->readCombined($content, $this->extractXmpBlock($content));
+    }
+
+    /**
+     * XMP und EXIF feldweise zusammenführen: Label und Pick kommen nur aus dem XMP,
+     * das Rating aus dem XMP, sobald dort ein xmp:Rating steht (auch "0"), sonst
+     * aus dem EXIF (z.B. In-Kamera-Rating).
+     *
+     * Ein vorhandenes xmp:Rating="0" ist eine Aussage („keine Sterne“, z.B. in
+     * StarRate zurückgesetzt) und darf nicht wieder vom EXIF-Rating überdeckt
+     * werden — StarRate schreibt nie ins EXIF.
+     *
+     * @return array{rating: int, label: string|null, pick: string}
+     */
+    private function readCombined(string $content, ?string $xmpBlock): array
+    {
+        $xmp = $xmpBlock !== null ? $this->parseXmp($xmpBlock) : self::emptyResult();
+        if ($xmpBlock !== null && self::hasXmpRating($xmpBlock)) {
+            return $xmp;
         }
+        $xmp['rating'] = $this->readExifRatingFromContent($content)['rating'];
         return $xmp;
+    }
+
+    /** Steht im XMP überhaupt ein xmp:Rating (Attribut oder Element, auch xap:)? */
+    private static function hasXmpRating(string $xmp): bool
+    {
+        return preg_match('/(?:xmp|xap):Rating\b/', $xmp) === 1;
     }
 
     /** @return array{rating: int, label: string|null, pick: string} */
@@ -140,6 +191,11 @@ class ExifService implements XmpStore
     /**
      * Schreibt Metadaten in rohen JPEG-Inhalt und gibt den aktualisierten Inhalt zurück.
      * Alle anderen XMP-Felder bleiben erhalten. Hauptsächlich für Tests.
+     *
+     * $strict: ein vorhandenes XMP, das sich nicht sicher patchen lässt, wird nicht
+     * durch ein frisches Paket ersetzt, sondern es wird eine Exception geworfen.
+     *
+     * @throws \RuntimeException
      */
     public function writeMetadataToContent(
         string $content,
@@ -147,6 +203,7 @@ class ExifService implements XmpStore
         ?string $label = null,
         ?string $pick = null,
         string $lang = XmpService::LABEL_LANG_EN,
+        bool $strict = false,
     ): string {
         $this->validateInputs($rating, $label, $pick);
 
@@ -154,7 +211,7 @@ class ExifService implements XmpStore
             throw new \RuntimeException('Content is not a valid JPEG.');
         }
 
-        return $this->applyMetadataToContent($content, $rating, $label, $pick, $lang);
+        return $this->applyMetadataToContent($content, $rating, $label, $pick, $lang, $strict);
     }
 
     /**
@@ -213,9 +270,13 @@ class ExifService implements XmpStore
      * Wendet Rating, Label und Pick auf JPEG-Inhalt an.
      * Vorhandene XMP-Felder (Lightroom-Metadaten etc.) bleiben erhalten.
      */
-    private function applyMetadataToContent(string $content, ?int $rating, ?string $label, ?string $pick, string $lang): string
+    private function applyMetadataToContent(string $content, ?int $rating, ?string $label, ?string $pick, string $lang, bool $strict = false): string
     {
-        $newXmp = $this->applyMetadataToXmp($this->extractXmpBlock($content), $rating, $label, $pick, $lang);
+        // Ausgangswerte inkl. EXIF-Rating: ein reines Farb-/Pick-Update auf einem JPEG
+        // mit In-Kamera-Rating übernimmt dessen Sterne ins XMP, statt sie mit
+        // xmp:Rating="0" zu verdecken.
+        $block  = $this->extractXmpBlock($content);
+        $newXmp = $this->applyMetadataToXmp($block, $rating, $label, $pick, $lang, $strict, $this->readCombined($content, $block));
         return $this->embedXmpInJpeg($content, $newXmp);
     }
 
@@ -223,9 +284,9 @@ class ExifService implements XmpStore
      * Wendet Rating, Label und Pick auf einen XMP-Block an (null = neues Paket bauen).
      * $strict: ein vorhandener Block wird nie durch ein frisches Paket ersetzt.
      */
-    private function applyMetadataToXmp(?string $xmpBlock, ?int $rating, ?string $label, ?string $pick, string $lang, bool $strict = false): string
+    private function applyMetadataToXmp(?string $xmpBlock, ?int $rating, ?string $label, ?string $pick, string $lang, bool $strict = false, ?array $existing = null): string
     {
-        $existing = $xmpBlock !== null ? $this->parseXmp($xmpBlock) : self::emptyResult();
+        $existing ??= $xmpBlock !== null ? $this->parseXmp($xmpBlock) : self::emptyResult();
         $merged   = $this->mergeXmpData($existing, $rating, $label, $pick);
 
         return $xmpBlock !== null
@@ -334,7 +395,7 @@ class ExifService implements XmpStore
             $count
         );
 
-        // Strikt (RAW-Sidecar): nie ersetzen — das Paket kann eine Lightroom-Entwicklung
+        // Strikt (RAW-Sidecar, export-xmp): nie ersetzen — das Paket kann eine Lightroom-Entwicklung
         // enthalten. Lieber gar nicht schreiben als Entwicklungseinstellungen verlieren.
         if ($strict && ($injected === null || $count === 0 || $pcreFailed)) {
             throw new \RuntimeException('XMP packet could not be patched safely; left untouched.');
@@ -351,22 +412,7 @@ class ExifService implements XmpStore
     // ─── XMP lesen ────────────────────────────────────────────────────────────
 
     /**
-     * Extrahiert Rating, Label und Pick aus dem JPEG-Inhalt.
-     *
-     * @return array{rating: int, label: string|null, pick: string}
-     */
-    private function readXmpFromContent(string $content): array
-    {
-        $xmpBlock = $this->extractXmpBlock($content);
-        if ($xmpBlock === null) {
-            return self::emptyResult();
-        }
-
-        return $this->parseXmp($xmpBlock);
-    }
-
-    /**
-     * Liest EXIF-Rating als Fallback wenn kein XMP vorhanden (z.B. digiKam-Bilder).
+     * Liest das EXIF-Rating (Fallback, wenn das XMP kein xmp:Rating hat).
      * EXIF kennt kein Farb-Label und kein Pick-Flag — beide bleiben Default.
      *
      * @return array{rating: int, label: string|null, pick: string}
@@ -392,11 +438,14 @@ class ExifService implements XmpStore
             fclose($tmp);
         }
 
-        if (!is_array($exif) || !isset($exif['Rating'])) {
+        // PHPs exif-Erweiterung kennt Tag 0x4746 (Microsoft/Adobe „Rating“) nicht beim
+        // Namen und liefert ihn als „UndefinedTag:0x4746“ — beide Schreibweisen prüfen.
+        $raw = is_array($exif) ? ($exif['Rating'] ?? $exif['UndefinedTag:0x4746'] ?? null) : null;
+        if (!is_numeric($raw)) {
             return self::emptyResult();
         }
 
-        $rating = (int) $exif['Rating'];
+        $rating = (int) $raw;
         if ($rating < 0 || $rating > 5) {
             return self::emptyResult();
         }

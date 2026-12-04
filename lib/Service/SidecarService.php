@@ -93,6 +93,52 @@ class SidecarService implements XmpStore
         return $this->exifService->readMetadataFromXmp($xmp);
     }
 
+    public function readSnapshot(File $file): XmpSnapshot
+    {
+        $sidecar = $this->findSidecar($file);
+        if ($sidecar === null) {
+            return new XmpSnapshot(null, '', $this->exifService->readMetadataFromXmp(''));
+        }
+        try {
+            $content = $sidecar->getContent();
+        } catch (\Exception $e) {
+            throw new \RuntimeException("Sidecar {$sidecar->getName()} not readable", 0, $e);
+        }
+        return new XmpSnapshot($content, $content, $this->exifService->readMetadataFromXmp($content));
+    }
+
+    /**
+     * Patcht den gelesenen Sidecar-Inhalt. Ist seitdem ein Sidecar aufgetaucht oder
+     * verschwunden, wird nichts geschrieben (der Vergleich passt nicht mehr).
+     */
+    public function writeSnapshot(
+        File $file,
+        XmpSnapshot $snapshot,
+        int $rating,
+        string $label,
+        string $pick,
+        string $lang = XmpService::LABEL_LANG_EN,
+    ): void {
+        $sidecar = $this->findSidecar($file);
+        if (($sidecar === null) !== ($snapshot->content === null)) {
+            throw new \RuntimeException('Sidecar appeared or disappeared since it was read.');
+        }
+
+        $base = $snapshot->content !== null && trim($snapshot->content) !== '' ? $snapshot->content : null;
+        $xmp  = $this->exifService->writeMetadataToXmp($base, $rating, $label, $pick, $lang);
+        if ($sidecar !== null) {
+            $sidecar->putContent($xmp);
+            return;
+        }
+
+        $parent = $file->getParent();
+        $name   = self::sidecarNames($file->getName())[0];
+        $node   = $parent->newFile($name, $xmp);
+        if (isset($this->listings[$parent->getId()]) && $node instanceof File) {
+            $this->listings[$parent->getId()][$name] = $node;
+        }
+    }
+
     /**
      * Semantik wie ExifService::writeMetadata() (null = unverändert, '' / 'none' = entfernen).
      *
