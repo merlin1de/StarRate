@@ -37,6 +37,7 @@ class GuestActivityNotifierTest extends TestCase
     private bool $enabled = true;
     private ?array $share = self::SHARE;
     private bool $storeFails = false;
+    private bool $notifyFails = false;
     /** @var array<int,array> */
     private array $sent = [];
     /** @var list<array{0: string, 1: string}> setObject()-Aufrufe */
@@ -135,6 +136,9 @@ class GuestActivityNotifierTest extends TestCase
             $this->processed[] = end($this->objects);
         });
         $manager->method('notify')->willReturnCallback(function (INotification $n): void {
+            if ($this->notifyFails) {
+                throw new \RuntimeException('notifications app down');
+            }
             $this->sent[] = $n->getSubjectParameters();
         });
 
@@ -235,6 +239,38 @@ class GuestActivityNotifierTest extends TestCase
         $this->runDueJobs(self::T0 + 10 + GuestActivityNotifier::QUIET_SECONDS);
 
         $this->assertSame(['' => 1, 'Bob' => 2, 'Jane' => 1], array_column($this->sent, 'count', 'guest'));
+    }
+
+    public function testPlaceholderNamesFromBrowserAreUnknownGuests(): void
+    {
+        // '*' / '-' sind interne Platzhalter: '*' darf nicht direkt im Sammel-Topf landen
+        $share = ['guest_name' => null] + self::SHARE;
+        $this->rate(1, self::T0 + 1, '*', $share);
+        $this->rate(2, self::T0 + 2, ' - ', $share);
+
+        $this->runDueJobs(self::T0 + 10 + GuestActivityNotifier::QUIET_SECONDS);
+
+        $this->assertCount(1, $this->sent);
+        $this->assertSame('', $this->sent[0]['guest']);
+        $this->assertFalse($this->sent[0]['many']);
+        $this->assertSame(2, $this->sent[0]['count']);
+    }
+
+    public function testFailedNotifyIsNeverSentTwice(): void
+    {
+        // Zeilen werden vor dem Melden gelöscht: ein neu eingeplanter Lauf findet nichts mehr
+        $this->rate(1, self::T0);
+        $this->notifyFails = true;
+        try {
+            $this->runDueJobs(self::T0 + GuestActivityNotifier::QUIET_SECONDS);
+            $this->fail('notify error must reach the job (which reschedules)');
+        } catch (\RuntimeException) {
+        }
+        $this->assertSame([], $this->rows);
+
+        $this->notifyFails = false;
+        $this->notifier->process($this->share, self::TOKEN, 'Jane');
+        $this->assertSame([], $this->sent);
     }
 
     public function testManyGuestNamesAreFoldedIntoOneNotification(): void

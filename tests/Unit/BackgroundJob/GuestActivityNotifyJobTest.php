@@ -65,9 +65,41 @@ class GuestActivityNotifyJobTest extends TestCase
         $jobList->expects($this->once())->method('scheduleAfter')->with(
             GuestActivityNotifyJob::class,
             1_800_000_000 + GuestActivityNotifier::QUIET_SECONDS,
-            ['token' => 'tok', 'guest' => 'Jane'],
+            ['token' => 'tok', 'guest' => 'Jane', 'attempt' => 1],
         );
 
         $this->runJob($this->createMock(GuestActivityNotifier::class), $shares, ['token' => 'tok', 'guest' => 'Jane'], $jobList);
+    }
+
+    public function testRetryCountsUp(): void
+    {
+        $shares = $this->createMock(ShareService::class);
+        $shares->method('getShare')->willThrowException(new \RuntimeException('DB gone'));
+
+        $jobList = $this->createMock(IJobList::class);
+        $jobList->expects($this->once())->method('scheduleAfter')->with(
+            GuestActivityNotifyJob::class,
+            $this->anything(),
+            ['token' => 'tok', 'guest' => 'Jane', 'attempt' => 2],
+        );
+
+        $this->runJob($this->createMock(GuestActivityNotifier::class), $shares, ['token' => 'tok', 'guest' => 'Jane', 'attempt' => 1], $jobList);
+    }
+
+    public function testGivesUpAfterMaxRetries(): void
+    {
+        // Dauerhafter Fehler: nicht alle 10 Minuten für immer neu einplanen
+        $shares = $this->createMock(ShareService::class);
+        $shares->method('getShare')->willThrowException(new \RuntimeException('DB gone'));
+
+        $jobList = $this->createMock(IJobList::class);
+        $jobList->expects($this->never())->method('scheduleAfter');
+
+        $this->runJob(
+            $this->createMock(GuestActivityNotifier::class),
+            $shares,
+            ['token' => 'tok', 'guest' => 'Jane', 'attempt' => GuestActivityNotifyJob::MAX_RETRIES],
+            $jobList,
+        );
     }
 }

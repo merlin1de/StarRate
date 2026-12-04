@@ -88,11 +88,14 @@ class GuestActivityNotifier
             return;
         }
 
+        // Erst die Zeilen löschen, dann melden: scheitert danach etwas, plant der Job
+        // sich zwar neu, findet aber nichts mehr. Lieber eine Meldung verpassen, als
+        // dieselbe Meldung zweimal schicken.
+        $this->store->deleteUpTo($token, $guest, $summary['last_at']);
+
         if ($share !== null && $this->isEnabled($summary['owner_id'])) {
             $this->notify($summary['owner_id'], $share, $guest, $summary['count'], $summary['last_at']);
         }
-
-        $this->store->deleteUpTo($token, $guest, $summary['last_at']);
     }
 
     /**
@@ -131,8 +134,8 @@ class GuestActivityNotifier
     /**
      * Gast-Name für die Meldung. Der Name im Rate-Request kommt vom Browser und ist
      * nicht vertrauenswürdig — hat der Share einen hinterlegten Namen, gilt immer der.
-     * Sonst der Name vom Browser (Platzhalter 'Gast' / 'Guest' / leer →
-     * GuestActivityStore::UNKNOWN_GUEST).
+     * Sonst der Name vom Browser (Platzhalter 'Gast' / 'Guest' / leer sowie die
+     * internen Platzhalter '-' / '*' → GuestActivityStore::UNKNOWN_GUEST).
      */
     private function resolveGuestName(string $name, array $share): string
     {
@@ -146,6 +149,11 @@ class GuestActivityNotifier
             }
         }
         $name = mb_substr($name, 0, 255);
+        // '-' / '*' sind die internen Platzhalter — als Name würde '*' direkt im
+        // Sammel-Topf landen und an MAX_GUESTS_PER_SHARE vorbeigehen.
+        if (in_array($name, [GuestActivityStore::UNKNOWN_GUEST, GuestActivityStore::MANY_GUESTS], true)) {
+            $name = '';
+        }
         return $name === '' ? GuestActivityStore::UNKNOWN_GUEST : $name;
     }
 
