@@ -64,7 +64,17 @@ class NotifierTest extends TestCase
 
         $this->assertSame('Jane hat 50 Bilder in Shooting-2024 bewertet', $this->parsed['subject']);
         $this->assertSame('Zeit, die Metadaten zu synchronisieren.', $this->parsed['message']);
-        $this->assertSame('starrate.gallery.folder?path=' . urlencode('Fotos/Shooting-2024'), $this->parsed['link']);
+        $this->assertSame('starrate.gallery.index#/folder/Fotos/Shooting-2024', $this->parsed['link']);
+    }
+
+    public function testFolderLinkEncodesSegmentsForHashRouter(): void
+    {
+        $this->notifier->prepare(
+            $this->notification(['guest' => 'Jane', 'count' => 2, 'folder' => 'Shooting #1', 'path' => '/Bilder/Sarah Home/Shooting #1']),
+            'de'
+        );
+
+        $this->assertSame('starrate.gallery.index#/folder/Bilder/Sarah%20Home/Shooting%20%231', $this->parsed['link']);
     }
 
     public function testSingularAndUnknownGuestAndRootLink(): void
