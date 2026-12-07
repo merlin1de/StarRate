@@ -63,9 +63,13 @@ class Notifier implements INotifier
             $l->t('Zeit, die Metadaten zu synchronisieren.')
         );
 
-        $link = $path === '' || $path === '/'
-            ? $this->urlGenerator->linkToRouteAbsolute('starrate.gallery.index')
-            : $this->urlGenerator->linkToRouteAbsolute('starrate.gallery.folder', ['path' => ltrim($path, '/')]);
+        // Ordner liegen im Hash-Router (#/folder/…) — die Server-Route /folder/{path}
+        // liefert nur die App-Seite, der Pfad käme im Frontend nie an.
+        $link     = $this->urlGenerator->linkToRouteAbsolute('starrate.gallery.index');
+        $segments = array_filter(explode('/', $path), fn(string $s) => $s !== '');
+        if ($segments !== []) {
+            $link .= '#/folder/' . implode('/', array_map('rawurlencode', $segments));
+        }
         $notification->setLink($link);
         $notification->setIcon(
             $this->urlGenerator->getAbsoluteURL($this->urlGenerator->imagePath(Application::APP_ID, 'app.svg'))
