@@ -207,7 +207,7 @@
         <div class="sr-loupe__comment-sheet-header">
           <span class="sr-loupe__comment-meta">
             <template v-if="commentAuthor && commentDate">
-              {{ commentAuthor }} · {{ formatCommentDate(commentDate) }}
+              {{ t('starrate', 'Zuletzt bearbeitet von {author} · {date}', { author: commentAuthor, date: formatCommentDate(commentDate) }, { escape: false, sanitize: false }) }}
             </template>
             <template v-else>
               {{ t('starrate', 'Neuer Kommentar') }}

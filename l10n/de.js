@@ -236,6 +236,7 @@ OC.L10N.register(
     "Kommentare deaktivieren" : "Kommentare deaktivieren",
         "Kommentar" : "Kommentar",
         "Neuer Kommentar" : "Neuer Kommentar",
+        "Zuletzt bearbeitet von {author} · {date}" : "Zuletzt bearbeitet von {author} · {date}",
         "Kommentar hinzufügen..." : "Kommentar hinzufügen...",
         "Kommentar gespeichert" : "Kommentar gespeichert",
         "Ja, löschen" : "Ja, löschen",

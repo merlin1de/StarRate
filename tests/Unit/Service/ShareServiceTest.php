@@ -18,6 +18,7 @@ use OCP\Files\IRootFolder;
 use OCP\IConfig;
 use OCP\IDBConnection;
 use OCP\IPreview as IPreviewManager;
+use OCP\IUserManager;
 use OCP\L10N\IFactory;
 use OCP\Security\ISecureRandom;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -38,6 +39,7 @@ class ShareServiceTest extends TestCase
     private IDBConnection $db;
     /** @var GuestActivityNotifier&MockObject */
     private GuestActivityNotifier $guestActivity;
+    private IUserManager $userManager;
 
     private const OWNER_ID     = 'photographer1';
     private const SAMPLE_TOKEN = 'AbCdEfGh12345678AbCdEfGh';
@@ -49,6 +51,7 @@ class ShareServiceTest extends TestCase
         $this->secureRandom = $this->createMock(ISecureRandom::class);
         $this->db           = $this->createMock(IDBConnection::class);
         $this->guestActivity = $this->createMock(GuestActivityNotifier::class);
+        $this->userManager  = $this->createMock(IUserManager::class);
 
         // Default: getUserFolder returns a Folder that finds nothing
         $emptyFolder = $this->createMock(Folder::class);
@@ -68,6 +71,7 @@ class ShareServiceTest extends TestCase
             $this->createMock(XmpStoreResolver::class),
             $this->nameSorter(),
             $this->guestActivity,
+            $this->userManager,
         );
     }
 
@@ -839,6 +843,7 @@ class ShareServiceTest extends TestCase
             new XmpStoreResolver($exif, $this->createMock(SidecarService::class)),
             $this->nameSorter(),
             $this->guestActivity,
+            $this->userManager,
         );
     }
 
@@ -987,6 +992,7 @@ class ShareServiceTest extends TestCase
             $this->createMock(XmpStoreResolver::class),
             $this->nameSorter(),
             $this->guestActivity,
+            $this->userManager,
         );
     }
 
@@ -1013,6 +1019,7 @@ class ShareServiceTest extends TestCase
             new XmpStoreResolver($exif, $sidecar ?? $this->createMock(SidecarService::class)),
             $this->nameSorter(),
             $this->guestActivity,
+            $this->userManager,
         );
     }
 
@@ -1244,6 +1251,72 @@ class ShareServiceTest extends TestCase
         $this->assertSame('guest', $result['author_type']);
         $this->assertSame('Anna', $result['author_name']);
         $this->assertSame(1713000000, $result['updated_at']);
+    }
+
+    /** Liefert einen QueryBuilder-Mock, dessen SELECT genau eine Kommentarzeile zurückgibt. */
+    private function commentRowQueryBuilder(array $row): \OCP\DB\QueryBuilder\IQueryBuilder
+    {
+        $qb = $this->createMock(\OCP\DB\QueryBuilder\IQueryBuilder::class);
+        $qb->method('select')->willReturnSelf();
+        $qb->method('from')->willReturnSelf();
+        $qb->method('where')->willReturnSelf();
+        $qb->method('createNamedParameter')->willReturnSelf();
+        $qb->method('expr')->willReturn($this->createMock(\OCP\DB\QueryBuilder\IExpressionBuilder::class));
+        $queryResult = $this->createMock(\OCP\DB\IResult::class);
+        $queryResult->method('fetch')->willReturn($row + [
+            'file_id' => '42', 'comment' => 'Notiz', 'updated_at' => '1713000000',
+        ]);
+        $qb->method('executeQuery')->willReturn($queryResult);
+        return $qb;
+    }
+
+    public function testGetCommentShowsOwnerDisplayName(): void
+    {
+        // In der DB steht die User-ID — angezeigt wird der Anzeigename
+        $this->db->method('getQueryBuilder')->willReturn(
+            $this->commentRowQueryBuilder(['author_type' => 'owner', 'author_name' => 'merlin1de'])
+        );
+        $this->userManager->method('getDisplayName')->with('merlin1de')->willReturn('Merlin');
+
+        $this->assertSame('Merlin', $this->service->getComment(42)['author_name']);
+    }
+
+    public function testGetCommentFallsBackToUserIdForDeletedOwner(): void
+    {
+        $this->db->method('getQueryBuilder')->willReturn(
+            $this->commentRowQueryBuilder(['author_type' => 'owner', 'author_name' => 'olduser'])
+        );
+        $this->userManager->method('getDisplayName')->willReturn(null);
+
+        $this->assertSame('olduser', $this->service->getComment(42)['author_name']);
+    }
+
+    public function testGetCommentKeepsGuestNameUntouched(): void
+    {
+        // Gastnamen sind freier Text — dürfen nie als User-ID aufgelöst werden
+        $this->db->method('getQueryBuilder')->willReturn(
+            $this->commentRowQueryBuilder(['author_type' => 'guest', 'author_name' => 'admin'])
+        );
+        $this->userManager->expects($this->never())->method('getDisplayName');
+
+        $this->assertSame('admin', $this->service->getComment(42)['author_name']);
+    }
+
+    public function testSaveCommentReturnsOwnerDisplayName(): void
+    {
+        $qbUpdate = $this->createMock(\OCP\DB\QueryBuilder\IQueryBuilder::class);
+        $qbUpdate->method('update')->willReturnSelf();
+        $qbUpdate->method('set')->willReturnSelf();
+        $qbUpdate->method('where')->willReturnSelf();
+        $qbUpdate->method('createNamedParameter')->willReturnSelf();
+        $qbUpdate->method('expr')->willReturn($this->createMock(\OCP\DB\QueryBuilder\IExpressionBuilder::class));
+        $qbUpdate->method('executeStatement')->willReturn(1);
+        $this->db->method('getQueryBuilder')->willReturn($qbUpdate);
+        $this->userManager->method('getDisplayName')->with('merlin1de')->willReturn('Merlin');
+
+        $result = $this->service->saveComment(42, 'Neu', 'owner', 'merlin1de');
+
+        $this->assertSame('Merlin', $result['author_name']);
     }
 
     public function testDeleteCommentExecutesDelete(): void
