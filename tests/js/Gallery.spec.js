@@ -729,3 +729,17 @@ describe('Gallery – Recursive View', () => {
     expect(fb.props('depth')).toBe(1)
   })
 })
+
+describe('Gallery – Toast nach Einzelbewertung', () => {
+  it('zeigt Dateinamen mit Sonderzeichen ohne Doppel-Escaping', async () => {
+    const rateFn = vi.fn().mockResolvedValue({})
+    const { w } = factory({ rateFn })
+    await flushPromises()
+
+    await w.findComponent(GridViewStub).vm.$emit('rate', { id: 1, name: 'Tom & Jerry <1>.jpg' }, 3)
+    await flushPromises()
+
+    expect(rateFn).toHaveBeenCalledWith(1, { rating: 3 })
+    expect(w.find('.sr-toast').text()).toBe('Tom & Jerry <1>.jpg: ★★★☆☆')
+  })
+})

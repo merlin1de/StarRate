@@ -186,6 +186,21 @@ describe('ShareList', () => {
     expect(w.find('.sr-share-list__log-file').text()).toBe('IMG_7.jpg')
   })
 
+  it('zeigt Gastnamen mit Sonderzeichen ohne Doppel-Escaping', async () => {
+    mockApi({
+      log: [
+        { event: 'login', guest_name: 'Tom & Jerry', timestamp: 1700000000 },
+        { event: 'message_ack', guest_name: '<Anna>', message: 'x', timestamp: 1700000001 },
+      ],
+    })
+    const w = await factory()
+    await openLog(w)
+
+    expect(w.find('.sr-share-list__log-entry--login').text()).toContain('Tom & Jerry hat sich angemeldet')
+    expect(w.find('.sr-share-list__log-entry--message_ack').text()).toContain('<Anna> hat die Nachricht bestätigt')
+    expect(w.html()).not.toContain('&amp;amp;')
+  })
+
   it('leert das Log erst nach Bestätigung', async () => {
     mockApi({ log: [{ event: 'login', guest_name: 'Anna', timestamp: 1700000000 }] })
     const w = await factory()

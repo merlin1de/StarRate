@@ -740,13 +740,13 @@ async function onRate(image, rating, color, pick) {
     if (settings.value.write_xmp) {
       if (payload.rating !== undefined) {
         const stars = '★'.repeat(payload.rating) + '☆'.repeat(5 - payload.rating)
-        showToast(t('starrate', '{name}: {stars}', { name: image.name, stars }), 'success')
+        showToast(t('starrate', '{name}: {stars}', { name: image.name, stars }, { escape: false, sanitize: false }), 'success')
       } else if (payload.color !== undefined) {
         const label = payload.color || '○'
-        showToast(t('starrate', '{name}: {label}', { name: image.name, label }), 'success')
+        showToast(t('starrate', '{name}: {label}', { name: image.name, label }, { escape: false, sanitize: false }), 'success')
       } else if (payload.pick !== undefined) {
         const label = payload.pick === 'pick' ? '✓ Pick' : payload.pick === 'reject' ? '⊘ Reject' : '— ' + t('starrate', 'kein Pick')
-        showToast(t('starrate', '{name}: {label}', { name: image.name, label }), 'success')
+        showToast(t('starrate', '{name}: {label}', { name: image.name, label }, { escape: false, sanitize: false }), 'success')
       }
     }
   } catch {
