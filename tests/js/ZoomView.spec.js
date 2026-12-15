@@ -122,6 +122,20 @@ describe('LoupeView – Kommentare', () => {
     expect(w.find('.sr-loupe__comment-text').text()).toContain('Super!')
   })
 
+  it('zeigt Autorennamen mit Sonderzeichen im Kopf unverändert', async () => {
+    // Gastnamen sind freier Text — t() darf sie nicht escapen, Vue escaped selbst
+    const commentApi = {
+      load: vi.fn().mockResolvedValue({ comment: 'Hi', author_name: 'Tom & <Jerry>', updated_at: 1713050000 }),
+      save: vi.fn(),
+      remove: vi.fn(),
+    }
+    const w = factory({ allowComment: true, commentApi })
+    await flushPromises()
+    await w.find('.sr-loupe__comment-btn').trigger('click')
+    await flushPromises()
+    expect(w.find('.sr-loupe__comment-meta').text()).toMatch(/^Zuletzt bearbeitet von Tom & <Jerry> · /)
+  })
+
   it('speichert Kommentar über commentApi', async () => {
     const commentApi = {
       load: vi.fn().mockResolvedValue(null),
