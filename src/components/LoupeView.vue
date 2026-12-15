@@ -277,6 +277,7 @@
 <script setup>
 import { ref, computed, watch, watchEffect, onMounted, onUnmounted } from 'vue'
 import { t } from '@nextcloud/l10n'
+import { formatDateTime as formatCommentDate } from '../utils/dates.js'
 import { generateUrl } from '@nextcloud/router'
 import axios from '@nextcloud/axios'
 import RatingStars from './RatingStars.vue'
@@ -986,12 +987,6 @@ let   _commentLoadPromise  = null   // Promise-Lock gegen parallele Loads
 
 const hasComment = computed(() => commentText.value !== '')
 const commentSheetOpen = computed(() => commentSheetState.value !== 'closed')
-
-function formatCommentDate(ts) {
-  if (!ts) return ''
-  const d = new Date(ts * 1000)
-  return d.toLocaleDateString('de-DE') + ' ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
-}
 
 function loadComment(fileId) {
   if (!fileId) return Promise.resolve()

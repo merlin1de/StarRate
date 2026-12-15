@@ -239,6 +239,7 @@ import { ref, computed } from 'vue'
 import axios from '@nextcloud/axios'
 import { generateUrl } from '@nextcloud/router'
 import { t } from '@nextcloud/l10n'
+import { formatDate } from '../utils/dates.js'
 import { readFolderState } from '../utils/folderRecursiveState.js'
 
 const props = defineProps({
@@ -353,10 +354,6 @@ function onPathBlur() {
 
 function shareUrl(token) {
   return window.location.origin + generateUrl(`/apps/starrate/guest/${token}`)
-}
-
-function formatDate(ts) {
-  return new Date(ts * 1000).toLocaleDateString('de-DE')
 }
 
 async function copyUrl() {
