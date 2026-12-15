@@ -742,4 +742,17 @@ describe('Gallery – Toast nach Einzelbewertung', () => {
     expect(rateFn).toHaveBeenCalledWith(1, { rating: 3 })
     expect(w.find('.sr-toast').text()).toBe('Tom & Jerry <1>.jpg: ★★★☆☆')
   })
+
+  it.each([
+    ['Farbe', [undefined, 'Red'], 'Tom & Jerry.jpg: Red'],
+    ['Pick', [undefined, undefined, 'pick'], 'Tom & Jerry.jpg: ✓ Pick'],
+  ])('%s-Toast zeigt den Dateinamen unverändert', async (_label, args, expected) => {
+    const { w } = factory({ rateFn: vi.fn().mockResolvedValue({}) })
+    await flushPromises()
+
+    await w.findComponent(GridViewStub).vm.$emit('rate', { id: 1, name: 'Tom & Jerry.jpg' }, ...args)
+    await flushPromises()
+
+    expect(w.find('.sr-toast').text()).toBe(expected)
+  })
 })
