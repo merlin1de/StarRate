@@ -495,7 +495,7 @@ class ShareController extends Controller
             $color = null;
         }
         $pick      = !empty($share['allow_pick']) ? ($body['pick'] ?? null) : null;
-        $guestName = trim($body['guest_name'] ?? 'Gast');
+        $guestName = $this->guestNameFor($share, $body, 'Gast');
 
         if ($rating !== null && ($rating < 0 || $rating > 5)) {
             return new DataResponse(['error' => 'rating must be between 0 and 5'], Http::STATUS_UNPROCESSABLE_ENTITY);
@@ -642,7 +642,7 @@ class ShareController extends Controller
         $body      = $this->getJsonBody();
         $text      = trim($body['comment'] ?? '');
         $fileId    = (int) ($body['file_id'] ?? 0);
-        $guestName = trim($body['guest_name'] ?? 'Guest');
+        $guestName = $this->guestNameFor($share, $body, 'Guest');
 
         if ($text === '' || $fileId === 0) {
             return new DataResponse(['error' => 'Missing comment or file_id'], Http::STATUS_UNPROCESSABLE_ENTITY);
@@ -652,10 +652,10 @@ class ShareController extends Controller
             return new DataResponse(['error' => 'File not in share'], Http::STATUS_FORBIDDEN);
         }
 
-        $result = $this->shareService->saveComment($fileId, $text, 'guest', $guestName ?: 'Guest');
+        $result = $this->shareService->saveComment($fileId, $text, 'guest', $guestName);
 
         // Log-Eintrag
-        $this->shareService->appendCommentToLog($share, $fileId, $text, $guestName ?: 'Guest');
+        $this->shareService->appendCommentToLog($share, $fileId, $text, $guestName);
 
         return new DataResponse($result);
     }
@@ -767,4 +767,20 @@ class ShareController extends Controller
         return $errors;
     }
 
+    /**
+     * Gastname für Bewertung, Kommentar und Log. Hat der Besitzer am Link einen Namen
+     * hinterlegt, gilt immer der — der Name im Request kommt vom Browser und ließe
+     * sich per Hand-Request auf einen beliebigen Wert setzen (z. B. den Besitzernamen).
+     * Die Gast-Oberfläche schickt ohnehin nur den hinterlegten Namen.
+     * Ohne hinterlegten Namen bleibt es beim Namen aus dem Request.
+     */
+    private function guestNameFor(array $share, array $body, string $fallback): string
+    {
+        $stored = trim((string) ($share['guest_name'] ?? ''));
+        if ($stored !== '') {
+            return $stored;
+        }
+        $sent = trim((string) ($body['guest_name'] ?? ''));
+        return $sent !== '' ? $sent : $fallback;
+    }
 }
