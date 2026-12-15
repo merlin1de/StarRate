@@ -18,6 +18,7 @@ describe('utils/dates', () => {
     globalThis.__srTestLocale = 'en-US'
     expect(formatDate(TS)).toBe('12/14/2026')
     expect(formatDateTimeShort(TS)).toMatch(/^12\/14\/26, \d{2}:\d{2}\s?[AP]M$/)
+    expect(formatDateTime(TS)).toMatch(/^12\/14\/2026 \d{2}:\d{2}\s?[AP]M$/)
   })
 
   it('fällt bei ungültigem Locale-Tag auf den Browser-Default zurück statt zu werfen', () => {
