@@ -196,7 +196,7 @@
                         {{ t('starrate', 'Passwort falsch') }}
                       </template>
                     </span>
-                    <span class="sr-share-list__log-time">{{ formatDateTime(entry.timestamp) }}</span>
+                    <span class="sr-share-list__log-time">{{ formatDateTimeShort(entry.timestamp) }}</span>
                   </div>
                   <!-- Bewertung / Kommentar -->
                   <div v-else class="sr-share-list__log-entry">
@@ -215,7 +215,7 @@
                       :class="`sr-share-list__log-pick--${entry.pick}`"
                     >{{ entry.pick === 'pick' ? '✓' : '⊘' }}</span>
                     <span class="sr-share-list__log-file">{{ entry.filename ?? `#${entry.file_id}` }}</span>
-                    <span class="sr-share-list__log-time">{{ formatDateTime(entry.timestamp) }}</span>
+                    <span class="sr-share-list__log-time">{{ formatDateTimeShort(entry.timestamp) }}</span>
                   </div>
                 </template>
               </div>
@@ -234,6 +234,7 @@ import { ref, onMounted } from 'vue'
 import axios from '@nextcloud/axios'
 import { generateUrl } from '@nextcloud/router'
 import { t } from '@nextcloud/l10n'
+import { formatDate, formatDateTimeShort } from '../utils/dates.js'
 
 defineProps({
   ncPath: { type: String, default: '/' },
@@ -257,17 +258,6 @@ const pendingClearToken  = ref(null)
 
 function shareUrl(token) {
   return window.location.origin + generateUrl(`/apps/starrate/guest/${token}`)
-}
-
-function formatDate(ts) {
-  return new Date(ts * 1000).toLocaleDateString('de-DE')
-}
-
-function formatDateTime(ts) {
-  return new Date(ts * 1000).toLocaleString('de-DE', {
-    day: '2-digit', month: '2-digit', year: '2-digit',
-    hour: '2-digit', minute: '2-digit',
-  })
 }
 
 function isExpired(share) {

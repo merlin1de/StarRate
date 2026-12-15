@@ -12,4 +12,7 @@ export const n = (app, singular, plural, count, ...args) => {
   return str.replace('%n', count)
 }
 
+// Tests können das Gebietsschema über globalThis.__srTestLocale umstellen
+export const getCanonicalLocale = () => globalThis.__srTestLocale ?? 'de-DE'
+
 export default { t, n }
