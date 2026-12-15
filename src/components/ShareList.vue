@@ -187,10 +187,10 @@
                     </span>
                     <span class="sr-share-list__log-text">
                       <template v-if="entry.event === 'login'">
-                        {{ t('starrate', '{name} hat sich angemeldet', { name: entry.guest_name || t('starrate', 'Gast') }) }}
+                        {{ t('starrate', '{name} hat sich angemeldet', { name: entry.guest_name || t('starrate', 'Gast') }, { escape: false, sanitize: false }) }}
                       </template>
                       <span v-else-if="entry.event === 'message_ack'" :title="entry.message">
-                        {{ t('starrate', '{name} hat die Nachricht bestätigt', { name: entry.guest_name || t('starrate', 'Gast') }) }}
+                        {{ t('starrate', '{name} hat die Nachricht bestätigt', { name: entry.guest_name || t('starrate', 'Gast') }, { escape: false, sanitize: false }) }}
                       </span>
                       <template v-else>
                         {{ t('starrate', 'Passwort falsch') }}
