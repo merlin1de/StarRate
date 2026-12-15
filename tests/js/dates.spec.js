@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { formatDate, formatDateTime, formatDateTimeShort } from '../../src/utils/dates.js'
+import { formatDate, formatDateTime, formatDateTimeShort, toDateInputValue } from '../../src/utils/dates.js'
 
 // 2026-12-14 11:25 UTC — Mittagszeit, damit keine Zeitzone das Datum kippt
 const TS = Date.UTC(2026, 11, 14, 11, 25) / 1000
@@ -31,5 +31,11 @@ describe('utils/dates', () => {
     expect(formatDate(0)).toBe('')
     expect(formatDateTime(null)).toBe('')
     expect(formatDateTimeShort(undefined)).toBe('')
+  })
+
+  it('toDateInputValue nutzt das lokale Datum, nicht UTC', () => {
+    // 23:59 lokal in New York ist in UTC schon der nächste Tag
+    expect(toDateInputValue(new Date('2026-12-14T23:59:59'))).toBe('2026-12-14')
+    expect(toDateInputValue(new Date('2027-01-05T00:00:00'))).toBe('2027-01-05')
   })
 })

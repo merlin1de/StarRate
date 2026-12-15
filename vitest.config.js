@@ -2,6 +2,11 @@ import { defineConfig } from 'vitest/config'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'path'
 
+// Feste Zeitzone mit negativem UTC-Offset: macht Tests unabhängig vom Rechner/CI
+// und deckt UTC-vs-lokal-Fehler bei Datumsfeldern auf (z. B. Ablaufdatum im ShareModal).
+// Muss vor dem Start der Worker gesetzt sein — zur Laufzeit im Test greift TZ nicht.
+process.env.TZ = 'America/New_York'
+
 const __dir = new URL('.', import.meta.url).pathname.replace(/^\/([A-Z]:)/, '$1')
 
 export default defineConfig({

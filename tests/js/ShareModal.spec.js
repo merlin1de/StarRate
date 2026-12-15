@@ -455,6 +455,28 @@ describe('ShareModal', () => {
     expect(body.expires_at).toBeGreaterThan(Math.floor(Date.now() / 1000))
   })
 
+  // Tests laufen in America/New_York (vitest.config.js) — dort fiel der UTC-Fehler auf
+  it('Edit: Ablaufdatum wandert beim Speichern nicht um einen Tag', async () => {
+    axios.put.mockResolvedValueOnce({ data: { share: sampleShare } })
+    const endOfDay = Math.floor(new Date('2027-01-31T23:59:59').getTime() / 1000)
+    const w = factory({ editShare: { ...sampleShare, expires_at: endOfDay } })
+    expect(w.find('input[type="date"]').element.value).toBe('2027-01-31')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(axios.put.mock.calls[0][1].expires_at).toBe(endOfDay)
+  })
+
+  it('min-Datum ist der lokale Tag, nicht der UTC-Tag', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-14T23:30:00'))   // lokal noch der 14., in UTC schon der 15.
+    try {
+      const w = factory()
+      expect(w.find('input[type="date"]').attributes('min')).toBe('2026-12-14')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('Edit-Submit emittiert updated und close', async () => {
     axios.put.mockResolvedValueOnce({ data: { share: sampleShare } })
     const w = factory({ editShare: sampleShare })

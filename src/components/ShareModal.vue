@@ -239,7 +239,7 @@ import { ref, computed } from 'vue'
 import axios from '@nextcloud/axios'
 import { generateUrl } from '@nextcloud/router'
 import { t } from '@nextcloud/l10n'
-import { formatDate } from '../utils/dates.js'
+import { formatDate, toDateInputValue } from '../utils/dates.js'
 import { readFolderState } from '../utils/folderRecursiveState.js'
 
 const props = defineProps({
@@ -304,7 +304,7 @@ function buildInitialForm() {
       password:      '',           // im Edit-Mode immer leer, Logik unten
       removePassword: false,
       expiresDate:   e.expires_at
-        ? new Date(e.expires_at * 1000).toISOString().split('T')[0]
+        ? toDateInputValue(new Date(e.expires_at * 1000))
         : '',
     }
   }
@@ -337,7 +337,7 @@ const createdShare = ref(null)
 const copied       = ref(false)
 const showPassword = ref(false)
 
-const todayStr = computed(() => new Date().toISOString().split('T')[0])
+const todayStr = computed(() => toDateInputValue(new Date()))
 
 // Pfad-Blur: nur Edit-Mode + falls Recursion aktiviert. Pfad-Wechsel löst
 // die "wie bei Anlage"-Logik aus — User-Wunsch: "wenn ich Sarahs Share auf
