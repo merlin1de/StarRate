@@ -37,3 +37,13 @@ export function formatDateTime(ts) {
   const locale = userLocale()
   return d.toLocaleDateString(locale) + ' ' + d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
 }
+
+/**
+ * Wert für <input type="date"> (YYYY-MM-DD) in **lokaler** Zeit.
+ * toISOString() rechnet in UTC — in US-Zeitzonen wurde aus „14.12. 23:59 lokal“
+ * dadurch der 15.12., und jedes Speichern schob das Ablaufdatum einen Tag weiter.
+ */
+export function toDateInputValue(date) {
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
