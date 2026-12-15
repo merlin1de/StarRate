@@ -117,7 +117,8 @@ describe('LoupeView – Kommentare', () => {
     await w.find('.sr-loupe__comment-btn').trigger('click')
     await flushPromises()
     // View-Modus — zeigt Autor und Text
-    expect(w.find('.sr-loupe__comment-meta').text()).toContain('Max')
+    // Ein Kommentar pro Bild, letzter Schreiber gewinnt → als „zuletzt bearbeitet“ kennzeichnen
+    expect(w.find('.sr-loupe__comment-meta').text()).toMatch(/^Zuletzt bearbeitet von Max · /)
     expect(w.find('.sr-loupe__comment-text').text()).toContain('Super!')
   })
 

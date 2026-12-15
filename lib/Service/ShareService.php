@@ -14,6 +14,7 @@ use OCP\Files\IRootFolder;
 use OCP\IConfig;
 use OCP\IDBConnection;
 use OCP\IPreview as IPreviewManager;
+use OCP\IUserManager;
 use OCP\Security\ISecureRandom;
 use Psr\Log\LoggerInterface;
 
@@ -62,6 +63,7 @@ class ShareService
         private readonly XmpStoreResolver $xmpStores,
         private readonly NameSorter      $nameSorter,
         private readonly GuestActivityNotifier $guestActivity,
+        private readonly IUserManager    $userManager,
     ) {}
 
     // ─── Share erstellen / verwalten ─────────────────────────────────────────
@@ -678,7 +680,7 @@ class ShareService
                 // Race: anderer Request hat gerade denselben fileId eingefügt → aktuellen Wert zurückgeben
                 return $this->getComment($fileId) ?? [
                     'file_id' => $fileId, 'comment' => $comment,
-                    'author_type' => $authorType, 'author_name' => $authorName, 'updated_at' => $now,
+                    'author_type' => $authorType, 'author_name' => $this->commentAuthorName($authorType, $authorName), 'updated_at' => $now,
                 ];
             }
         }
@@ -687,7 +689,7 @@ class ShareService
             'file_id'     => $fileId,
             'comment'     => $comment,
             'author_type' => $authorType,
-            'author_name' => $authorName,
+            'author_name' => $this->commentAuthorName($authorType, $authorName),
             'updated_at'  => $now,
         ];
     }
@@ -714,9 +716,21 @@ class ShareService
             'file_id'     => (int) $result['file_id'],
             'comment'     => $result['comment'],
             'author_type' => $result['author_type'],
-            'author_name' => $result['author_name'],
+            'author_name' => $this->commentAuthorName($result['author_type'], $result['author_name']),
             'updated_at'  => (int) $result['updated_at'],
         ];
+    }
+
+    /**
+     * Für Besitzer-Kommentare steht die User-ID in der DB — angezeigt wird der Anzeigename
+     * (auch für Alt-Einträge). Gastnamen bleiben unverändert.
+     */
+    private function commentAuthorName(string $authorType, ?string $authorName): ?string
+    {
+        if ($authorType !== 'owner' || $authorName === null || $authorName === '') {
+            return $authorName;
+        }
+        return $this->userManager->getDisplayName($authorName) ?? $authorName;
     }
 
     /**
