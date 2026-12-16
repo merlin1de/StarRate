@@ -47,10 +47,16 @@
 
 :is(#starrate-root, #starrate-guest-root) {
   width: 100%;
-  /* NC-Header ist 50px (hardcoded in NC31). height:100% greift nicht weil
+  /* Höhe = sichtbare Fläche minus NC-Header. height:100% greift nicht, weil
      #app-content keine gebundene Höhe hat (flex-basis:100vw, kein height).
-     vh statt dvh – dvh ist in älteren Chromium-Versionen nicht verfügbar. */
-  height: calc(100vh - 50px);
+     Gleiche Rechnung wie NCs --body-height, das #content begrenzt (overflow:
+     clip): Header (NC 35: 44px statt 50px), Rand (8px Desktop, 0 mobil) und
+     die Gestenleiste (safe-area, nur wenn Chrome randlos zeichnet).
+     dvh = sichtbare Höhe; 100vh reicht auf Handys unter die Browser-Leisten
+     (Chrome Android mit Leiste unten verdeckt sonst den Loupe-Footer).
+     vh bleibt als Fallback für Browser ohne dvh. */
+  height: calc(100vh - var(--header-height, 50px) - var(--body-container-margin, 0px) - env(safe-area-inset-bottom, 0px));
+  height: calc(100dvh - var(--header-height, 50px) - var(--body-container-margin, 0px) - env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -74,8 +80,10 @@ body#body-public {
 body#body-public #starrate-guest-root {
   position: fixed;
   inset: 0;
-  width: 100vw;
-  height: 100vh;
+  /* Keine feste Höhe: inset:0 spannt das Overlay exakt über die sichtbare
+     Fläche. Eine feste Höhe würde bottom:0 überstimmen (100vh ragte auf
+     Handys unter die Browser-Leiste). */
+  height: auto;
   z-index: 100;
   background: var(--sr-bg);
 }
