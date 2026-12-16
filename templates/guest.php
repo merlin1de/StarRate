@@ -27,9 +27,10 @@ $serverUrl = rtrim($serverUrl, '/');
 ></div>
 
 <?php
-// ─── Mobile App Banner ───────────────────────────────────────────────────
-// Auf Mobilgeräten (aber NICHT im StarRate-WebView): Banner unten am Screen.
-// Nutzt starrate:// Custom Scheme → App öffnen; Fallback → Play Store.
+// ─── Mobile App: Weiterleitung + Banner ─────────────────────────────────
+// Beides nur mit Admin-Schalter (Default aus), solange es keine öffentliche App
+// gibt — sonst zeigen manche Android-Browser beim ersten Aufruf einen
+// „App öffnen / installieren“-Dialog für eine App, die niemand bekommen kann.
 //
 // Admin-Schalter: occ config:app:set starrate show_app_banner --value=yes
 $showAppBanner = ($_['show_app_banner'] ?? false);
@@ -37,7 +38,8 @@ $showAppBanner = ($_['show_app_banner'] ?? false);
 $appUrl = 'starrate://guest?token=' . urlencode($token)
         . '&server=' . urlencode($serverUrl);
 ?>
-<!-- ─── Auto-Redirect: App öffnen wenn installiert (immer aktiv) ──────── -->
+<?php if ($showAppBanner): ?>
+<!-- ─── Auto-Redirect: App öffnen wenn installiert ───────────────────── -->
 <script nonce="<?= \OCP\Server::get(\OC\Security\CSP\ContentSecurityPolicyNonceManager::class)->getNonce() ?>">
 (function() {
     var ua = navigator.userAgent;
@@ -55,8 +57,7 @@ $appUrl = 'starrate://guest?token=' . urlencode($token)
 })();
 </script>
 
-<?php if ($showAppBanner): ?>
-<!-- ─── Sichtbarer Banner mit Store-Fallback (Admin-Schalter) ────────── -->
+<!-- ─── Sichtbarer Banner mit Store-Fallback ─────────────────────────── -->
 <div id="sr-app-banner"
    style="display:none;position:fixed;bottom:0;left:0;right:0;z-index:2147483647;
     background:#0082c9;color:#fff !important;padding:14px 20px;font-size:16px;
