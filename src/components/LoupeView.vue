@@ -1652,6 +1652,20 @@ watch(() => props.initialIndex, idx => {
   }
 }
 
+/* Mit dvh endet die App am sichtbaren Rand (css/starrate.css) — die 72px oben
+   waren nur Polster für 100vh, das unter die Browser-Leiste ragte. Werte wie
+   im Android-WebView (BaseWebViewActivity). */
+@supports (height: 100dvh) {
+  @media (pointer: coarse) {
+    .sr-loupe__stage { bottom: 100px; }
+    .sr-loupe__nav   { top: calc(50% - 50px); }
+    .sr-loupe__footer,
+    .sr-loupe__comment-sheet {
+      padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));
+    }
+  }
+}
+
 .sr-loupe__comment-sheet-header {
   display: flex;
   align-items: center;
