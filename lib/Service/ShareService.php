@@ -969,20 +969,11 @@ class ShareService
         }
 
         // Phantom-Einträge (Request ohne rating/color/pick) verwerfen — keine Gast-Absicht,
-        // würden sonst Repair-Warnung + Heal-Scan unnötig aufblähen.
+        // würden sonst den Heal-Scan unnötig aufblähen.
         return array_filter(
             $folded,
             static fn(array $f): bool => $f['rating'] !== null || $f['color'] !== null || $f['pick'] !== null
         );
-    }
-
-    /**
-     * Zählt die gast-bewerteten Dateien eines Owners (obere Schranke, kein Datei-I/O).
-     * Für den Repair-Step-Scan beim Upgrade.
-     */
-    public function countGuestRatedFiles(string $ownerId): int
-    {
-        return count($this->foldGuestLog($ownerId));
     }
 
     /**
