@@ -45,6 +45,8 @@ Camera RAW files (NEF, CR2, CR3, ARW, DNG, RAF, …) are never modified: their r
 
 Rate in Nextcloud → open in Lightroom → stars are already there.
 
+It works the other way round, too: when another app changes a rating in the file, StarRate takes it over the next time you or a guest open the folder. Only files that changed since the last visit are read, and only the ratings that actually changed in the file are taken over; a big folder seen for the first time is finished in the background. A file without any rating never clears one, and on that first visit StarRate only fills in images that have no StarRate rating yet.
+
 ---
 
 ## Features

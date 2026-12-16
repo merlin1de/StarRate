@@ -8,6 +8,7 @@ use OCA\StarRate\Service\RawPreviewExtractor;
 use OCA\StarRate\Service\ShareService;
 use OCA\StarRate\Service\NameSorter;
 use OCA\StarRate\Service\TagService;
+use OCA\StarRate\Service\XmpFolderSync;
 use OCA\StarRate\Settings\UserSettings;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http;
@@ -71,6 +72,7 @@ class GalleryController extends Controller
         private readonly IDBConnection   $db,
         private readonly UserSettings    $userSettings,
         private readonly NameSorter      $nameSorter,
+        private readonly XmpFolderSync   $xmpFolderSync,
     ) {
         parent::__construct($appName, $request);
     }
@@ -156,6 +158,10 @@ class GalleryController extends Controller
             $slice = $limit > 0
                 ? array_slice($allImages, $offset, $limit)
                 : array_slice($allImages, $offset);
+
+            // Bewertungen, die andere Programme seitdem in die Dateien geschrieben
+            // haben, vorher übernehmen — liest nur geänderte Dateien.
+            $this->xmpFolderSync->syncFolder($userId, $folder, $recursive);
 
             // Metadaten als Batch laden — nur für die sichtbare Slice
             $sliceIds = array_map(static fn(array $img): string => (string) $img['id'], $slice);

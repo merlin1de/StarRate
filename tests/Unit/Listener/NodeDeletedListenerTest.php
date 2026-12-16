@@ -6,6 +6,7 @@ namespace OCA\StarRate\Tests\Unit\Listener;
 
 use OCA\StarRate\Listener\NodeDeletedListener;
 use OCA\StarRate\Service\ShareService;
+use OCA\StarRate\Service\XmpFolderSync;
 use OCP\EventDispatcher\Event;
 use OCP\Files\Events\Node\NodeDeletedEvent;
 use OCP\Files\Node;
@@ -16,12 +17,15 @@ class NodeDeletedListenerTest extends TestCase
 {
     /** @var ShareService&MockObject */
     private ShareService $shareService;
+    /** @var XmpFolderSync&MockObject */
+    private XmpFolderSync $xmpFolderSync;
     private NodeDeletedListener $listener;
 
     protected function setUp(): void
     {
-        $this->shareService = $this->createMock(ShareService::class);
-        $this->listener     = new NodeDeletedListener($this->shareService);
+        $this->shareService  = $this->createMock(ShareService::class);
+        $this->xmpFolderSync = $this->createMock(XmpFolderSync::class);
+        $this->listener      = new NodeDeletedListener($this->shareService, $this->xmpFolderSync);
     }
 
     public function testDeletesCommentForFileId(): void
@@ -36,6 +40,10 @@ class NodeDeletedListenerTest extends TestCase
             ->expects($this->once())
             ->method('deleteComment')
             ->with(4711);
+        $this->xmpFolderSync
+            ->expects($this->once())
+            ->method('forget')
+            ->with(4711);
 
         $this->listener->handle($event);
     }
@@ -47,6 +55,9 @@ class NodeDeletedListenerTest extends TestCase
         $this->shareService
             ->expects($this->never())
             ->method('deleteComment');
+        $this->xmpFolderSync
+            ->expects($this->never())
+            ->method('forget');
 
         $this->listener->handle($event);
     }
@@ -79,7 +90,7 @@ class NodeDeletedListenerTest extends TestCase
             $event = $this->createMock(NodeDeletedEvent::class);
             $event->method('getNode')->willReturn($node);
 
-            (new NodeDeletedListener($service))->handle($event);
+            (new NodeDeletedListener($service, $this->createMock(XmpFolderSync::class)))->handle($event);
         }
     }
 }

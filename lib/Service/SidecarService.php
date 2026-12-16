@@ -50,7 +50,15 @@ class SidecarService implements XmpStore
      */
     public static function appliesTo(File $file, array $settings): bool
     {
-        return self::hasSidecar($file)
+        return self::appliesToName($file->getMimeType(), $file->getName(), $settings);
+    }
+
+    /**
+     * appliesTo() ohne Node, z.B. für Roh-Zeilen aus dem Filecache.
+     */
+    public static function appliesToName(string $mime, string $name, array $settings): bool
+    {
+        return self::hasSidecarName($mime, $name)
             && !empty($settings['show_raw'])
             && !empty($settings['write_xmp'])
             && !empty($settings['write_raw_sidecar']);
@@ -61,8 +69,13 @@ class SidecarService implements XmpStore
      */
     public static function hasSidecar(File $file): bool
     {
-        return $file->getMimeType() === RawPreviewExtractor::MIME
-            && !in_array(strtolower(pathinfo($file->getName(), PATHINFO_EXTENSION)), self::NO_SIDECAR_EXTENSIONS, true);
+        return self::hasSidecarName($file->getMimeType(), $file->getName());
+    }
+
+    private static function hasSidecarName(string $mime, string $name): bool
+    {
+        return $mime === RawPreviewExtractor::MIME
+            && !in_array(strtolower(pathinfo($name, PATHINFO_EXTENSION)), self::NO_SIDECAR_EXTENSIONS, true);
     }
 
     /**
@@ -83,12 +96,21 @@ class SidecarService implements XmpStore
      */
     public function readMetadata(File $file): array
     {
+        try {
+            return $this->readMetadataStrict($file);
+        } catch (\RuntimeException $e) {
+            $this->logger->warning('StarRate: ' . $e->getMessage());
+            return $this->exifService->readMetadataFromXmp('');
+        }
+    }
+
+    public function readMetadataStrict(File $file): array
+    {
         $sidecar = $this->findSidecar($file);
         try {
             $xmp = $sidecar?->getContent() ?? '';
         } catch (\Exception $e) {
-            $this->logger->warning("StarRate: cannot read sidecar {$sidecar->getName()}: " . $e->getMessage());
-            $xmp = '';
+            throw new \RuntimeException("cannot read sidecar {$sidecar->getName()}: " . $e->getMessage(), 0, $e);
         }
         return $this->exifService->readMetadataFromXmp($xmp);
     }

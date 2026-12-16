@@ -6,6 +6,7 @@ namespace OCA\StarRate\Controller;
 
 use OCA\StarRate\Service\ShareService;
 use OCA\StarRate\Service\TagService;
+use OCA\StarRate\Service\XmpFolderSync;
 use OCA\StarRate\Service\XmpStoreResolver;
 use OCA\StarRate\Settings\UserSettings;
 use OCP\AppFramework\Controller;
@@ -82,21 +83,9 @@ class RatingController extends Controller
                     // nicht findet.
                     // Trade-off: ein in LR explizit auf 0★/kein-Label/kein-Pick gesetztes
                     // Bild propagiert nicht zurück. Akzeptabel — Datenverlust ist das
-                    // schlimmere Risiko.
-                    $xmpHasData = $xmp['rating'] > 0
-                               || $xmp['label']  !== null
-                               || $xmp['pick']   !== 'none';
-
-                    $diff = $xmp['rating'] !== $db['rating']
-                         || $xmp['label']  !== $db['color']
-                         || $xmp['pick']   !== $db['pick'];
-
-                    if ($xmpHasData && $diff) {
-                        $synced = [
-                            'rating' => $xmp['rating'],
-                            'color'  => $xmp['label'],
-                            'pick'   => $xmp['pick'],
-                        ];
+                    // schlimmere Risiko. Dieselbe Regel gilt beim Ordner-Abgleich.
+                    $synced = XmpFolderSync::valuesToApply($xmp, $db);
+                    if ($synced !== null) {
                         $this->tagService->setMetadata($fileIdStr, $synced);
                         return new DataResponse($synced);
                     }
