@@ -292,22 +292,82 @@ class ExifService implements XmpStore
         $existing ??= $xmpBlock !== null ? $this->parseXmp($xmpBlock) : self::emptyResult();
         $merged   = $this->mergeXmpData($existing, $rating, $label, $pick);
 
-        // xmp:MetadataDate nur bei einer echten Änderung von Sternen, Farbe oder Pick neu setzen.
+        if ($xmpBlock === null) {
+            return $this->buildXmpPacket($merged['rating'], $merged['label'], $merged['pick'], $lang, $this->metadataDateNow());
+        }
+
+        // xmp:MetadataDate nur neu setzen, wenn sich die Bewertungsfelder in der Datei wirklich
+        // ändern. Verglichen wird der Rohinhalt, nicht der gelesene Wert: xmp:Rating="-1" → 0,
+        // ein eigenes Label → keins oder Rot → Red ändern die Datei, obwohl der gelesene Wert gleich bleibt.
         // FlashView gleicht JPEG+RAW-Paare darüber ab: die Datei mit dem jüngeren Datum gewinnt.
         // Ein stehengebliebenes Lightroom-Datum würde eine StarRate-Änderung älter aussehen lassen.
-        $date = self::sameValues($existing, $merged) ? null : $this->metadataDateNow();
-
-        return $xmpBlock !== null
-            ? $this->patchXmpString($xmpBlock, $merged['rating'], $merged['label'], $merged['pick'], $lang, $strict, $date)
-            : $this->buildXmpPacket($merged['rating'], $merged['label'], $merged['pick'], $lang, $date);
+        $patched = $this->patchXmpString($xmpBlock, $merged['rating'], $merged['label'], $merged['pick'], $lang, $strict);
+        if (XmpService::ratingFieldsSignature($patched) === XmpService::ratingFieldsSignature($xmpBlock)) {
+            return $patched;
+        }
+        return $this->patchXmpString($xmpBlock, $merged['rating'], $merged['label'], $merged['pick'], $lang, $strict, $this->metadataDateNow());
     }
 
-    /** @param array{rating: int, label: string|null, pick: string} $a */
-    private static function sameValues(array $a, array $b): bool
+    /**
+     * Entfernt xmp:/xap:MetadataDate nur aus den obersten rdf:Description-Blöcken (direkte
+     * Kinder von rdf:RDF), als Attribut und als Element. Verschachtelte Beschreibungen,
+     * z.B. die xmpMM:Pantry von Photoshop, tragen das Datum eingebetteter Dokumente und
+     * bleiben unberührt. null bei einem Regex-Fehler.
+     */
+    private static function stripTopLevelMetadataDate(string $xmp): ?string
     {
-        return (int) $a['rating'] === (int) $b['rating']
-            && strtolower((string) ($a['label'] ?? '')) === strtolower((string) ($b['label'] ?? ''))
-            && ($a['pick'] ?: 'none') === ($b['pick'] ?: 'none');
+        if (!preg_match_all('/<(\/?)([A-Za-z_][\w.\-]*(?::[\w.\-]+)?)\b[^>]*?(\/?)>/s', $xmp, $tags, PREG_SET_ORDER | PREG_OFFSET_CAPTURE)) {
+            return preg_last_error() === PREG_NO_ERROR ? $xmp : null;
+        }
+
+        $isDate = static fn(string $name): bool => $name === 'xmp:MetadataDate' || $name === 'xap:MetadataDate';
+        $stack  = [];
+        $cuts   = [];       // [Offset, Länge, Ersatz]
+        $open   = null;     // Start eines obersten <xmp:MetadataDate>-Elements
+        foreach ($tags as $tag) {
+            [$whole, $pos] = $tag[0];
+            $name = $tag[2][0];
+
+            if ($tag[1][0] === '/') {
+                if ($open !== null && $isDate($name)) {
+                    $start = $open;
+                    while ($start > 0 && ($xmp[$start - 1] === ' ' || $xmp[$start - 1] === "\t")) {
+                        $start--;
+                    }
+                    $end = $pos + strlen($whole);
+                    if (preg_match('/\G\r?\n/', $xmp, $nl, 0, $end)) {
+                        $end += strlen($nl[0]);
+                    }
+                    $cuts[] = [$start, $end - $start, ''];
+                    $open   = null;
+                }
+                array_pop($stack);
+                continue;
+            }
+
+            $parent      = $stack[count($stack) - 1] ?? '';
+            $grandparent = $stack[count($stack) - 2] ?? '';
+            $selfClosing = $tag[3][0] === '/';
+            if ($name === 'rdf:Description' && $parent === 'rdf:RDF') {
+                $new = preg_replace('/\s+(?:xmp|xap):MetadataDate\s*=\s*(?:"[^"]*"|\'[^\']*\')/', '', $whole);
+                if ($new === null) {
+                    return null;
+                }
+                if ($new !== $whole) {
+                    $cuts[] = [$pos, strlen($whole), $new];
+                }
+            } elseif ($isDate($name) && !$selfClosing && $parent === 'rdf:Description' && $grandparent === 'rdf:RDF') {
+                $open = $pos;
+            }
+            if (!$selfClosing) {
+                $stack[] = $name;
+            }
+        }
+
+        foreach (array_reverse($cuts) as [$offset, $length, $replacement]) {
+            $xmp = substr_replace($xmp, $replacement, $offset, $length);
+        }
+        return $xmp;
     }
 
     /** Aktuelle Zeit als xmp:MetadataDate (ISO 8601, UTC mit Z). */
@@ -358,11 +418,6 @@ class ExifService implements XmpStore
             // Verwaiste flashView-Namespace-Deklaration entfernen (Whitespace-Linie + Attribut)
             '/[ \t]*xmlns:flashView\s*=\s*(?:"[^"]*"|\'[^\']*\')/',
         ];
-        if ($metadataDate !== null) {
-            // Altes Datum in jeder Form und jedem Block weg, das neue kommt in den Zielblock.
-            $stripPatterns[] = '/[ \t]*(?:xmp|xap):MetadataDate\s*=\s*(?:"[^"]*"|\'[^\']*\')/';
-            $stripPatterns[] = '/<(?:xmp|xap):MetadataDate>[^<]*<\/(?:xmp|xap):MetadataDate>\s*/';
-        }
         $pcreFailed = false;
         foreach ($stripPatterns as $pattern) {
             $result = preg_replace($pattern, '', $patched);
@@ -371,6 +426,18 @@ class ExifService implements XmpStore
                 continue;
             }
             $patched = $result;
+        }
+
+        // Altes Datum aus den obersten Blöcken weg, das neue kommt in den Zielblock. Klappt das
+        // Entfernen nicht, bleibt das Datum unangetastet — sonst stünde es doppelt im Block.
+        if ($metadataDate !== null) {
+            $result = self::stripTopLevelMetadataDate($patched);
+            if ($result === null) {
+                $pcreFailed   = true;
+                $metadataDate = null;
+            } else {
+                $patched = $result;
+            }
         }
 
         // Richtigen Block finden: der mit xmlns:xmp= oder xmlns:xap= Deklaration.
@@ -434,7 +501,8 @@ class ExifService implements XmpStore
 
         // Fallback: kein rdf:Description gefunden oder Regex-Fehler → frisches XMP
         if ($injected === null || $count === 0) {
-            return $this->xmpService->buildXmpContent($rating, $label, $pick, $lang, $metadataDate);
+            // Das ganze XMP wird ersetzt → immer ein frisches Datum, auch wenn die Werte gleich sind.
+            return $this->xmpService->buildXmpContent($rating, $label, $pick, $lang, $metadataDate ?? $this->metadataDateNow());
         }
 
         return $injected;

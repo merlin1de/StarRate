@@ -224,6 +224,28 @@ XMP;
      *
      * @return list<string>
      */
+    private const RATING_FIELDS = [
+        ['Rating', '(?:xmp|xap)'], ['Label', '(?:xmp|xap)'], ['LabelColor', 'photoshop'],
+        ['pick', 'xmpDM'], ['good', 'xmpDM'], ['IsPicked', 'flashView'], ['IsRejected', 'flashView'],
+    ];
+
+    /**
+     * Rohwerte aller Felder, die der XMP-Patch neu schreibt, je Feld sortiert.
+     * Ändert sich die Signatur, hat sich die Bewertung in der Datei geändert (→ xmp:MetadataDate).
+     *
+     * @return array<string, list<string>>
+     */
+    public static function ratingFieldsSignature(string $xmp): array
+    {
+        $out = [];
+        foreach (self::RATING_FIELDS as [$name, $ns]) {
+            $values = array_map('trim', self::allValues($xmp, $name, $ns));
+            sort($values);
+            $out[$name] = $values;
+        }
+        return $out;
+    }
+
     private static function allValues(string $xmp, string $name, string $ns): array
     {
         $values = [];

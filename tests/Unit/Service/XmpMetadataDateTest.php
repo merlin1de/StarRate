@@ -31,7 +31,7 @@ class XmpMetadataDateTest extends TestCase
     }
 
     /** Lightroom-Sidecar mit Entwicklung und altem Datum, Sterne/Farbe/Pick wie angegeben. */
-    private static function lightroomSidecar(string $attrs = 'xmp:Rating="3" xmp:Label="Red"'): string
+    private static function lightroomSidecar(string $attrs = 'xmp:Rating="3" xmp:Label="Red" photoshop:LabelColor="red"'): string
     {
         $old = self::OLD_ISO;
         return <<<XMP
@@ -40,6 +40,7 @@ class XmpMetadataDateTest extends TestCase
   <rdf:Description rdf:about=""
     xmlns:xmp="http://ns.adobe.com/xap/1.0/"
     xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
     xmp:ModifyDate="2026-11-20T10:00:00+01:00"
     xmp:MetadataDate="{$old}"
     crs:Exposure2012="+0.35"
@@ -52,7 +53,7 @@ XMP;
 
     private static function dates(string $xmp): array
     {
-        preg_match_all('/(?:xmp|xap):MetadataDate(?:\s*=\s*["\']([^"\']*)["\']|>([^<]*)<)/', $xmp, $m, PREG_SET_ORDER);
+        preg_match_all('/\s(?:xmp|xap):MetadataDate\s*=\s*["\']([^"\']*)["\']|<(?:xmp|xap):MetadataDate>([^<]*)</', $xmp, $m, PREG_SET_ORDER);
         return array_map(static fn(array $x) => ($x[1] ?? '') !== '' ? $x[1] : ($x[2] ?? ''), $m);
     }
 
@@ -84,12 +85,62 @@ XMP;
         $this->assertSame([self::OLD_ISO], self::dates($out));
     }
 
-    public function testLabelCaseIsNoChange(): void
+    public function testSameLocalizedLabelIsNoChange(): void
     {
-        // Lightroom DE schreibt „Rot“, StarRate liest Red — kein neues Datum nur wegen der Sprache.
-        $out = $this->service->writeMetadataToXmp(self::lightroomSidecar('xmp:Rating="3" xmp:Label="Rot"'), 3, 'Red', null);
+        // Lightroom DE schreibt „Rot“; StarRate mit DE-Einstellung schreibt wieder „Rot“ → keine Änderung.
+        $xmp = self::lightroomSidecar('xmp:Rating="3" xmp:Label="Rot" photoshop:LabelColor="red"');
+        $out = $this->service->writeMetadataToXmp($xmp, 3, 'Red', null, XmpService::LABEL_LANG_DE);
 
         $this->assertSame([self::OLD_ISO], self::dates($out));
+    }
+
+    public static function rawChanges(): array
+    {
+        // Der gelesene Wert bleibt gleich, die Datei ändert sich trotzdem → neues Datum.
+        return [
+            'LR-Reject -1 wird 0'   => ['xmp:Rating="-1"', 0, null],
+            'eigenes Label entfällt' => ['xmp:Rating="3" xmp:Label="To Print"', 3, ''],
+            'Rot wird Red'          => ['xmp:Rating="3" xmp:Label="Rot" photoshop:LabelColor="red"', 3, 'Red'],
+        ];
+    }
+
+    /** @dataProvider rawChanges */
+    public function testRawChangeWithSameReadValueGetsDate(string $attrs, int $rating, ?string $label): void
+    {
+        $out = $this->service->writeMetadataToXmp(self::lightroomSidecar($attrs), $rating, $label);
+
+        $this->assertSame([self::NOW_ISO], self::dates($out));
+    }
+
+    public function testNestedPantryDatesAreKept(): void
+    {
+        // Photoshop: eingebettete Dokumente tragen in xmpMM:Pantry ihr eigenes Datum.
+        $xmp = <<<XMP
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"
+    xmp:Rating="2"
+    xmp:MetadataDate="2025-01-01T00:00:00Z">
+   <xmpMM:Pantry>
+    <rdf:Bag>
+     <rdf:li>
+      <rdf:Description xmp:MetadataDate="2024-05-05T05:05:05Z" xmpMM:InstanceID="xmp.iid:1">
+       <xmp:MetadataDate>2024-06-06T06:06:06Z</xmp:MetadataDate>
+      </rdf:Description>
+     </rdf:li>
+    </rdf:Bag>
+   </xmpMM:Pantry>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+XMP;
+        $out = $this->service->writeMetadataToXmp($xmp, 4);
+
+        $this->assertSame([self::NOW_ISO, '2024-05-05T05:05:05Z', '2024-06-06T06:06:06Z'], self::dates($out));
+        $this->assertStringContainsString('xmpMM:InstanceID="xmp.iid:1"', $out);
+        $this->assertSame(4, $this->service->readMetadataFromXmp($out)['rating']);
     }
 
     public function testElementFormIsReplaced(): void
