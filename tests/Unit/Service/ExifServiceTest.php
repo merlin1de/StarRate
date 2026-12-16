@@ -818,4 +818,17 @@ class ExifServiceTest extends TestCase
         $this->assertSame(3, $result['rating']);
         $this->assertSame('Red', $result['label']);
     }
+
+    public function testStrictReadReportsUnreadableFile(): void
+    {
+        $file = $this->createMock(\OCP\Files\File::class);
+        $file->method('getName')->willReturn('locked.jpg');
+        $file->method('fopen')->willThrowException(new \OCP\Lock\LockedException('locked.jpg'));
+
+        // readMetadata meldet „leer“, readMetadataStrict wirft — der Ordner-Abgleich
+        // darf einen Lesefehler nicht als gelesenen Stand merken.
+        $this->assertSame(['rating' => 0, 'label' => null, 'pick' => 'none'], $this->service->readMetadata($file));
+        $this->expectException(\RuntimeException::class);
+        $this->service->readMetadataStrict($file);
+    }
 }

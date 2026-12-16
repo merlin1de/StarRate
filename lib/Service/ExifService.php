@@ -88,27 +88,39 @@ class ExifService implements XmpStore
     public function readMetadata(File $file): array
     {
         try {
-            // Read only the JPEG header — XMP/EXIF sits before the SOS marker,
-            // typically well within 256 KB.  Avoids loading 30 MB+ RAW JPEGs.
-            $handle = $file->fopen('rb');
-            if ($handle === false) {
-                return self::emptyResult();
-            }
-            // stream_get_contents schleift intern bis Limit oder EOF erreicht ist.
-            // Direktes fread() liefert in NC's Storage-Stack (z.B. Files_Trashbin
-            // Wrapper) oft nur einen 8 KB-Block zurück — das XMP-APP1-Segment liegt
-            // typischerweise bei Offset 15–25 KB (nach EXIF), wäre damit unsichtbar.
-            $header = stream_get_contents($handle, self::READ_HEADER_SIZE);
-            fclose($handle);
-
-            if ($header === false || !$this->isJpeg($header)) {
-                return self::emptyResult();
-            }
-            return $this->readCombined($header, $this->extractXmpBlock($header));
+            return $this->readMetadataStrict($file);
         } catch (\Exception $e) {
             $this->logger->warning("StarRate: failed to read metadata from {$file->getName()}: " . $e->getMessage());
             return self::emptyResult();
         }
+    }
+
+    public function readMetadataStrict(File $file): array
+    {
+        // Read only the JPEG header — XMP/EXIF sits before the SOS marker,
+        // typically well within 256 KB.  Avoids loading 30 MB+ RAW JPEGs.
+        try {
+            $handle = $file->fopen('rb');
+        } catch (\Exception $e) {
+            throw new \RuntimeException("{$file->getName()} not readable: " . $e->getMessage(), 0, $e);
+        }
+        if ($handle === false) {
+            throw new \RuntimeException("{$file->getName()} not readable");
+        }
+        // stream_get_contents schleift intern bis Limit oder EOF erreicht ist.
+        // Direktes fread() liefert in NC's Storage-Stack (z.B. Files_Trashbin
+        // Wrapper) oft nur einen 8 KB-Block zurück — das XMP-APP1-Segment liegt
+        // typischerweise bei Offset 15–25 KB (nach EXIF), wäre damit unsichtbar.
+        $header = stream_get_contents($handle, self::READ_HEADER_SIZE);
+        fclose($handle);
+
+        if ($header === false) {
+            throw new \RuntimeException("{$file->getName()} not readable");
+        }
+        if (!$this->isJpeg($header)) {
+            return self::emptyResult();
+        }
+        return $this->readCombined($header, $this->extractXmpBlock($header));
     }
 
     /**

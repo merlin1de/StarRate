@@ -38,6 +38,10 @@ class NodeDeletedListener implements IEventListener
         }
 
         $this->shareService->deleteComment($fileId);
-        $this->xmpFolderSync->forget($fileId);
+        try {
+            $this->xmpFolderSync->forget($fileId);
+        } catch (\Throwable) {
+            // Eine verwaiste Zeile schadet nicht — das Löschen der Datei darf daran nicht scheitern
+        }
     }
 }

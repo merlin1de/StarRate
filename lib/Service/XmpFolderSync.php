@@ -21,16 +21,17 @@ use Psr\Log\LoggerInterface;
  *
  * Gelesen werden nur Dateien, deren XMP-Träger sich seit dem letzten Abgleich
  * geändert hat: beim JPEG die Datei selbst, bei RAWs das Sidecar. Erkannt wird das
- * am ETag aus dem Filecache, ohne eine Datei zu öffnen. Der zuletzt gesehene Stand
- * steht in starrate_xmp_seen (eine Zeile pro Bild).
+ * am ETag aus dem Filecache, ohne eine Datei zu öffnen. In starrate_xmp_seen steht
+ * pro Bild dieser Stand und die Werte, die damals in der Datei standen.
  *
- * Regeln:
- * - Wie beim Öffnen in der Loupe gilt die Datei nur, wenn ihr XMP etwas enthält.
- *   Eine leere Datei löscht nie Bewertungen.
- * - Erster Kontakt (noch kein gemerkter Stand): nur Lücken füllen, d.h. die Datei
- *   wird übernommen, wenn StarRate für das Bild noch nichts hat. Eine vorhandene
- *   StarRate-Bewertung bleibt stehen.
- * - Danach (Datei hat sich geändert): die Datei gewinnt.
+ * Regeln (Dreiwege-Abgleich Datei-vorher / Datei-jetzt / DB):
+ * - Übernommen wird nur, was sich in der Datei seit dem letzten Abgleich geändert
+ *   hat, feldweise. Ein neuer ETag ohne geänderte Bewertung (Keywords, erneuter
+ *   Upload, Entwicklungseinstellungen) ändert nichts — auch nicht, wenn StarRate
+ *   inzwischen einen neueren Stand hat, der es nie in die Datei geschafft hat.
+ * - Eine Datei ganz ohne Bewertung löscht nie (wie beim Öffnen in der Loupe).
+ * - Erster Kontakt (noch kein gemerkter Wert): nur Lücken füllen, also nur
+ *   übernehmen, wenn StarRate für das Bild noch nichts hat.
  *
  * Im Request läuft der Abgleich mit Zeitbudget; was nicht mehr hineinpasst,
  * erledigt ein einmaliger Hintergrund-Job (XmpFolderSyncJob).
@@ -41,8 +42,8 @@ class XmpFolderSync
 
     /** Zeitbudget im Request (Grid/Gast-Galerie), danach übernimmt der Job */
     public const REQUEST_BUDGET = 1.5;
-    /** Zeitbudget pro Job-Lauf, danach plant sich der Job neu ein */
-    public const JOB_BUDGET = 120.0;
+    /** Zeitbudget pro Job-Lauf (auch Web-Cron), danach plant sich der Job neu ein */
+    public const JOB_BUDGET = 25.0;
 
     /** Wie lange nach einem Abgleich derselbe Ordner nicht erneut geprüft wird */
     private const RECHECK_SECONDS = 15;
@@ -51,6 +52,9 @@ class XmpFolderSync
     private const MAX_ROWS = 50000;
 
     private const CHUNK = 500;
+
+    /** Feld in der Datei → Feld in der DB */
+    private const FIELDS = ['rating' => 'rating', 'label' => 'color', 'pick' => 'pick'];
 
     private ?ICache $cache = null;
 
@@ -88,7 +92,7 @@ class XmpFolderSync
     }
 
     /**
-     * Gemerkten Stand einer gelöschten Datei entfernen (NC vergibt file_ids neu).
+     * Gemerkten Stand einer gelöschten Datei entfernen.
      */
     public function forget(int $fileId): void
     {
@@ -114,10 +118,14 @@ class XmpFolderSync
 
         $plan = self::plan($this->fetchRows($folder, $recursive, $settings), $settings);
         $seen = $plan === [] ? [] : $this->loadSeen(array_keys($plan));
-        $todo = array_filter($plan, static fn(string $sig, int $id): bool => ($seen[$id] ?? null) !== $sig, ARRAY_FILTER_USE_BOTH);
+        $todo = array_filter(
+            $plan,
+            static fn(string $sig, int $id): bool => ($seen[$id]['signature'] ?? null) !== $sig,
+            ARRAY_FILTER_USE_BOTH,
+        );
 
-        $changed = 0;
-        $rest    = false;
+        $changed  = 0;
+        $rest     = false;
         $deadline = $budget === null ? null : hrtime(true) + (int) ($budget * 1e9);
         foreach (array_chunk($todo, self::CHUNK, true) as $chunk) {
             $dbValues = $this->tagService->getMetadataBatch(array_map('strval', array_keys($chunk)));
@@ -126,24 +134,24 @@ class XmpFolderSync
                     $rest = true;
                     break 2;
                 }
-                $first = !isset($seen[$id]);
                 try {
-                    $values = $this->valuesFromFile($folder, $id, $settings, $dbValues[(string) $id], $first);
-                    if ($values !== null) {
-                        $this->tagService->setMetadata((string) $id, $values);
-                        $changed++;
-                    }
+                    $result = $this->syncFile($folder, $id, $sig, $settings, $seen[$id] ?? null, $dbValues[(string) $id]);
                 } catch (\Throwable $e) {
                     // Nicht als gesehen merken → nächster Abgleich versucht es erneut
                     $this->logger->debug("StarRate XmpFolderSync: file {$id} skipped – " . $e->getMessage());
                     continue;
                 }
-                $this->markSeen($id, $sig, !$first);
+                if ($result) {
+                    $changed++;
+                }
             }
         }
 
         if ($rest) {
-            $this->jobList->add(XmpFolderSyncJob::class, XmpFolderSyncJob::argument($userId, $folder->getId(), $recursive));
+            $argument = XmpFolderSyncJob::argument($userId, $folder->getId(), $recursive);
+            if (!$this->jobList->has(XmpFolderSyncJob::class, $argument)) {
+                $this->jobList->add(XmpFolderSyncJob::class, $argument);
+            }
         }
         if ($throttle) {
             $this->getCache()->set($cacheKey, 1, self::RECHECK_SECONDS);
@@ -151,6 +159,46 @@ class XmpFolderSync
         if ($changed > 0) {
             $this->logger->info("StarRate XmpFolderSync: {$changed} rating(s) taken from file XMP in {$folder->getPath()}");
         }
+        return $changed;
+    }
+
+    /**
+     * Liest eine geänderte Datei, übernimmt die Änderungen und merkt sich den Stand.
+     *
+     * @param array{signature: string, values: array|null}|null $seen
+     * @param array{rating: int, color: string|null, pick: string} $db
+     * @return bool ob die StarRate-Bewertung geändert wurde
+     * @throws \RuntimeException wenn die Datei nicht gelesen werden kann (wird nicht gemerkt)
+     */
+    private function syncFile(Folder $folder, int $id, string $sig, array $settings, ?array $seen, array $db): bool
+    {
+        // Nicht auflösbar (z.B. per ACL für diesen User verborgen): nicht merken,
+        // sonst sähe ein anderer User, der die Datei sieht, die Änderung nie.
+        $file = $folder->getFirstNodeById($id);
+        if (!$file instanceof File) {
+            throw new \RuntimeException('not accessible here');
+        }
+        $store = $this->xmpStores->forFile($file, $settings);
+        if ($store === null) {
+            throw new \RuntimeException('no XMP store');
+        }
+
+        $values  = $store->readMetadataStrict($file);
+        $changed = false;
+        $merged  = self::mergeFromFile($values, $seen['values'] ?? null, $db);
+        if ($merged !== null) {
+            // Frisch lesen: eine Bewertung, die seit dem Batch-Lesen eingegangen ist,
+            // darf nicht mit dem älteren Stand gemischt werden.
+            $fresh = $this->tagService->getMetadata((string) $id);
+            if ($fresh !== $db) {
+                $merged = self::mergeFromFile($values, $seen['values'] ?? null, $fresh);
+            }
+            if ($merged !== null) {
+                $this->tagService->setMetadata((string) $id, $merged);
+                $changed = true;
+            }
+        }
+        $this->markSeen($id, $sig, $values, $seen !== null);
         return $changed;
     }
 
@@ -195,8 +243,34 @@ class XmpFolderSync
     }
 
     /**
+     * Dreiwege-Abgleich: welche DB-Werte sich aus der Datei ergeben, oder null,
+     * wenn nichts zu tun ist.
+     *
+     * @param array{rating: int, label: string|null, pick: string}      $file jetzt in der Datei
+     * @param array{rating: int, label: string|null, pick: string}|null $prev beim letzten Abgleich in der Datei; null = unbekannt
+     * @param array{rating: int, color: string|null, pick: string}      $db
+     * @return array{rating: int, color: string|null, pick: string}|null
+     */
+    public static function mergeFromFile(array $file, ?array $prev, array $db): ?array
+    {
+        if (!self::hasData($file)) {
+            return null;
+        }
+        if ($prev === null) {
+            return self::valuesToApply($file, $db, true);
+        }
+        $merged = $db;
+        foreach (self::FIELDS as $fileField => $dbField) {
+            if ($file[$fileField] !== $prev[$fileField]) {
+                $merged[$dbField] = $file[$fileField];
+            }
+        }
+        return $merged === $db ? null : $merged;
+    }
+
+    /**
      * Welche Werte aus der Datei in die DB gehören — oder null, wenn nichts zu tun ist.
-     * Gemeinsame Regel für die Loupe (RatingController) und den Ordner-Abgleich.
+     * Regel der Loupe (RatingController): die Datei gewinnt, wenn sie etwas enthält.
      *
      * @param array{rating: int, label: string|null, pick: string} $xmp
      * @param array{rating: int, color: string|null, pick: string} $db
@@ -207,8 +281,7 @@ class XmpFolderSync
     {
         // Leeres XMP = „Datei hat keine Bewertung“, nicht „Bewertung gelöscht“:
         // sonst löschten Tools, die kein XMP schreiben, StarRate-Bewertungen.
-        $xmpHasData = $xmp['rating'] > 0 || $xmp['label'] !== null || $xmp['pick'] !== 'none';
-        if (!$xmpHasData) {
+        if (!self::hasData($xmp)) {
             return null;
         }
         if ($xmp['rating'] === $db['rating'] && $xmp['label'] === $db['color'] && $xmp['pick'] === $db['pick']) {
@@ -220,44 +293,36 @@ class XmpFolderSync
         return ['rating' => $xmp['rating'], 'color' => $xmp['label'], 'pick' => $xmp['pick']];
     }
 
-    /**
-     * @return array{rating: int, color: string|null, pick: string}|null
-     */
-    private function valuesFromFile(Folder $folder, int $id, array $settings, array $db, bool $fillOnly): ?array
+    private static function hasData(array $xmp): bool
     {
-        $file = $folder->getFirstNodeById($id);
-        if (!$file instanceof File) {
-            return null;
-        }
-        $store = $this->xmpStores->forFile($file, $settings);
-        if ($store === null) {
-            return null;
-        }
-        return self::valuesToApply($store->readMetadata($file), $db, $fillOnly);
+        return $xmp['rating'] > 0 || $xmp['label'] !== null || $xmp['pick'] !== 'none';
     }
 
     /**
-     * Bilder (JPEG, RAW) und XMP-Sidecars im Ordner — direkt aus dem Filecache,
-     * ohne Node-Objekte. Rekursiv wie die Grid-Ansicht: nur der Storage des Ordners,
-     * versteckte Ordner ausgenommen.
+     * Bilder (JPEG, RAW) und — nur wenn RAW-Sidecars gelten — XMP-Sidecars im
+     * Ordner, direkt aus dem Filecache, ohne Node-Objekte. Rekursiv wie die
+     * Grid-Ansicht: nur der Storage des Ordners, versteckte Ordner ausgenommen.
      *
      * @return list<array{fileid: int|string, parent: int|string, name: string, etag: string, mimetype: string}>
      */
     protected function fetchRows(Folder $folder, bool $recursive, array $settings): array
     {
-        $mimes = XmpStoreResolver::JPEG_MIME;
-        if (!empty($settings['show_raw']) && !empty($settings['write_raw_sidecar'])) {
+        $sidecars = !empty($settings['show_raw']) && !empty($settings['write_raw_sidecar']);
+        $mimes    = XmpStoreResolver::JPEG_MIME;
+        if ($sidecars) {
             $mimes[] = RawPreviewExtractor::MIME;
         }
 
         $qb = $this->db->getQueryBuilder();
+        $byMime = $qb->expr()->in('mt.mimetype', $qb->createNamedParameter($mimes, IQueryBuilder::PARAM_STR_ARRAY));
         $qb->select('fc.fileid', 'fc.parent', 'fc.name', 'fc.etag', 'mt.mimetype')
             ->from('filecache', 'fc')
             ->innerJoin('fc', 'mimetypes', 'mt', $qb->expr()->eq('mt.id', 'fc.mimetype'))
-            ->where($qb->expr()->orX(
-                $qb->expr()->in('mt.mimetype', $qb->createNamedParameter($mimes, IQueryBuilder::PARAM_STR_ARRAY)),
-                $qb->expr()->iLike('fc.name', $qb->createNamedParameter('%.xmp')),
-            ))
+            ->where($sidecars
+                ? $qb->expr()->orX($byMime, $qb->expr()->iLike('fc.name', $qb->createNamedParameter('%.xmp')))
+                : $byMime)
+            // Feste Reihenfolge: greift MAX_ROWS, fallen immer dieselben Zeilen weg
+            ->orderBy('fc.fileid')
             ->setMaxResults(self::MAX_ROWS);
 
         if ($recursive) {
@@ -300,42 +365,65 @@ class XmpFolderSync
 
     /**
      * @param list<int> $fileIds
-     * @return array<int, string> file_id → gemerkte Signatur
+     * @return array<int, array{signature: string, values: array{rating: int, label: string|null, pick: string}|null}>
      */
     protected function loadSeen(array $fileIds): array
     {
         $seen = [];
         foreach (array_chunk($fileIds, self::CHUNK) as $chunk) {
             $qb = $this->db->getQueryBuilder();
-            $qb->select('file_id', 'signature')
+            $qb->select('file_id', 'signature', 'file_rating', 'file_label', 'file_pick')
                 ->from(self::TABLE)
                 ->where($qb->expr()->in('file_id', $qb->createNamedParameter($chunk, IQueryBuilder::PARAM_INT_ARRAY)));
             $result = $qb->executeQuery();
             while ($row = $result->fetch()) {
-                $seen[(int) $row['file_id']] = (string) $row['signature'];
+                $seen[(int) $row['file_id']] = [
+                    'signature' => (string) $row['signature'],
+                    // Zeilen eines Vorab-Builds ohne Werte gelten als erster Kontakt
+                    'values'    => $row['file_rating'] === null || $row['file_pick'] === null ? null : [
+                        'rating' => (int) $row['file_rating'],
+                        'label'  => $row['file_label'] === null || $row['file_label'] === '' ? null : (string) $row['file_label'],
+                        'pick'   => (string) $row['file_pick'],
+                    ],
+                ];
             }
             $result->closeCursor();
         }
         return $seen;
     }
 
-    protected function markSeen(int $fileId, string $signature, bool $exists): void
+    /**
+     * @param array{rating: int, label: string|null, pick: string} $values
+     */
+    protected function markSeen(int $fileId, string $signature, array $values, bool $exists): void
     {
+        $row = [
+            'signature'   => $signature,
+            'file_rating' => $values['rating'],
+            'file_label'  => $values['label'],
+            'file_pick'   => $values['pick'],
+        ];
         if ($exists) {
             $qb = $this->db->getQueryBuilder();
-            $updated = $qb->update(self::TABLE)
-                ->set('signature', $qb->createNamedParameter($signature))
-                ->where($qb->expr()->eq('file_id', $qb->createNamedParameter($fileId, IQueryBuilder::PARAM_INT)))
-                ->executeStatement();
-            if ($updated > 0) {
+            $qb->update(self::TABLE)
+                ->set('signature', $qb->createNamedParameter($row['signature']))
+                ->set('file_rating', $qb->createNamedParameter($row['file_rating'], IQueryBuilder::PARAM_INT))
+                ->set('file_label', $qb->createNamedParameter($row['file_label'], $row['file_label'] === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR))
+                ->set('file_pick', $qb->createNamedParameter($row['file_pick']))
+                ->where($qb->expr()->eq('file_id', $qb->createNamedParameter($fileId, IQueryBuilder::PARAM_INT)));
+            if ($qb->executeStatement() > 0) {
                 return;
             }
         }
-        $this->db->insertIgnoreConflict(self::TABLE, ['file_id' => $fileId, 'signature' => $signature]);
+        $this->db->insertIgnoreConflict(self::TABLE, ['file_id' => $fileId] + $row);
     }
 
     private function getCache(): ICache
     {
-        return $this->cache ??= $this->cacheFactory->createDistributed('starrate-xmpsync');
+        // Ohne verteilten Cache ist createDistributed() ein Null-Cache — dann
+        // bremst wenigstens der lokale Cache wiederholte Aufrufe auf diesem Server.
+        return $this->cache ??= $this->cacheFactory->isAvailable()
+            ? $this->cacheFactory->createDistributed('starrate-xmpsync')
+            : $this->cacheFactory->createLocal('starrate-xmpsync');
     }
 }

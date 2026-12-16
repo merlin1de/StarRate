@@ -20,6 +20,15 @@ interface XmpStore
     public function readMetadata(File $file): array;
 
     /**
+     * Wie readMetadata(), meldet einen Lesefehler aber nicht als „leer“ — für
+     * Abläufe, die sich den gelesenen Stand merken (XmpFolderSync).
+     *
+     * @return array{rating: int, label: string|null, pick: string}
+     * @throws \RuntimeException wenn nicht gelesen werden kann
+     */
+    public function readMetadataStrict(File $file): array;
+
+    /**
      * Liest den XMP-Stand einmal vollständig (beim JPEG die ganze Datei, nicht nur
      * den Header) — für Abläufe, die vergleichen und danach genau diesen Stand
      * patchen (occ starrate:export-xmp).

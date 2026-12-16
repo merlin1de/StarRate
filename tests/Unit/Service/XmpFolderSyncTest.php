@@ -26,6 +26,7 @@ class XmpFolderSyncTest extends TestCase
     private const SETTINGS = ['write_xmp' => true, 'show_raw' => false, 'write_raw_sidecar' => true];
     private const RAW_SETTINGS = ['write_xmp' => true, 'show_raw' => true, 'write_raw_sidecar' => true];
     private const EMPTY_DB = ['rating' => 0, 'color' => null, 'pick' => 'none'];
+    private const EMPTY_FILE = ['rating' => 0, 'label' => null, 'pick' => 'none'];
 
     /** @var TagService&MockObject */
     private TagService $tags;
@@ -41,9 +42,13 @@ class XmpFolderSyncTest extends TestCase
     private array $settings = self::SETTINGS;
     /** @var array<string, array> DB-Stand je file_id */
     private array $db = [];
-    /** @var array<int, array> XMP je file_id */
+    /** @var array<string, array> DB-Stand beim erneuten Lesen direkt vor dem Schreiben */
+    private array $freshDb = [];
+    /** @var array<int, array|\Exception> XMP je file_id */
     private array $xmp = [];
-    /** @var list<array{int, string, bool}> markSeen-Aufrufe */
+    /** @var list<int> file_ids, die der Ordner nicht auflösen kann */
+    private array $hidden = [];
+    /** @var list<array{int, string, array, bool}> markSeen-Aufrufe */
     private array $marked = [];
     /** @var array<string, array> setMetadata-Aufrufe */
     private array $written = [];
@@ -58,17 +63,20 @@ class XmpFolderSyncTest extends TestCase
             }
             return $out;
         });
+        $this->tags->method('getMetadata')->willReturnCallback(
+            fn(string $id): array => $this->freshDb[$id] ?? $this->db[$id] ?? self::EMPTY_DB
+        );
         $this->tags->method('setMetadata')->willReturnCallback(function (string $id, array $values): void {
             $this->written[$id] = $values;
         });
 
         $this->store = $this->createMock(XmpStore::class);
-        $this->store->method('readMetadata')->willReturnCallback(function (File $file): array {
-            $x = $this->xmp[$file->getId()] ?? null;
+        $this->store->method('readMetadataStrict')->willReturnCallback(function (File $file): array {
+            $x = $this->xmp[$file->getId()] ?? self::EMPTY_FILE;
             if ($x instanceof \Exception) {
                 throw $x;
             }
-            return $x ?? ['rating' => 0, 'label' => null, 'pick' => 'none'];
+            return $x;
         });
 
         $this->jobList = $this->createMock(IJobList::class);
@@ -77,7 +85,10 @@ class XmpFolderSyncTest extends TestCase
         $this->folder = $this->createMock(Folder::class);
         $this->folder->method('getId')->willReturn(42);
         $this->folder->method('getPath')->willReturn('/merlin/files/Bilder');
-        $this->folder->method('getFirstNodeById')->willReturnCallback(function (int $id): File {
+        $this->folder->method('getFirstNodeById')->willReturnCallback(function (int $id): ?File {
+            if (in_array($id, $this->hidden, true)) {
+                return null;
+            }
             $file = $this->createMock(File::class);
             $file->method('getId')->willReturn($id);
             return $file;
@@ -86,7 +97,7 @@ class XmpFolderSyncTest extends TestCase
 
     /**
      * @param list<array> $rows Filecache-Zeilen
-     * @param array<int, string> $seen gemerkte Signaturen
+     * @param array<int, array{signature: string, values: array|null}> $seen gemerkter Stand
      */
     private function sync(array $rows, array $seen = []): XmpFolderSync&MockObject
     {
@@ -97,6 +108,7 @@ class XmpFolderSyncTest extends TestCase
         $resolver->method('forFile')->willReturn($this->store);
 
         $cacheFactory = $this->createMock(ICacheFactory::class);
+        $cacheFactory->method('isAvailable')->willReturn(true);
         $cacheFactory->method('createDistributed')->willReturn($this->cache);
 
         $sync = $this->getMockBuilder(XmpFolderSync::class)
@@ -115,8 +127,8 @@ class XmpFolderSyncTest extends TestCase
         $sync->method('loadSeen')->willReturnCallback(
             fn(array $ids): array => array_intersect_key($seen, array_flip($ids))
         );
-        $sync->method('markSeen')->willReturnCallback(function (int $id, string $sig, bool $exists): void {
-            $this->marked[] = [$id, $sig, $exists];
+        $sync->method('markSeen')->willReturnCallback(function (int $id, string $sig, array $values, bool $exists): void {
+            $this->marked[] = [$id, $sig, $values, $exists];
         });
         return $sync;
     }
@@ -124,6 +136,11 @@ class XmpFolderSyncTest extends TestCase
     private static function row(int $id, string $name, string $etag, string $mime = 'image/jpeg', int $parent = 42): array
     {
         return ['fileid' => (string) $id, 'parent' => (string) $parent, 'name' => $name, 'etag' => $etag, 'mimetype' => $mime];
+    }
+
+    private static function seen(string $sig, ?array $values): array
+    {
+        return ['signature' => $sig, 'values' => $values];
     }
 
     // ─── plan() ───────────────────────────────────────────────────────────────
@@ -156,6 +173,18 @@ class XmpFolderSyncTest extends TestCase
         );
     }
 
+    public function testPlanSignatureFollowsSidecarSwap(): void
+    {
+        $raw = self::row(1, 'IMG_1.CR3', 'raw', RawPreviewExtractor::MIME);
+
+        // Nur das darktable-Sidecar, dann kommt ein Lightroom-Sidecar dazu
+        $before = XmpFolderSync::plan([$raw, self::row(2, 'IMG_1.CR3.xmp', 'dt', 'x')], self::RAW_SETTINGS);
+        $after  = XmpFolderSync::plan([$raw, self::row(2, 'IMG_1.CR3.xmp', 'dt', 'x'), self::row(3, 'IMG_1.xmp', 'lr', 'x')], self::RAW_SETTINGS);
+
+        $this->assertSame([1 => 's:2:dt'], $before);
+        $this->assertSame([1 => 's:3:lr'], $after);
+    }
+
     public function testPlanIgnoresRawWithoutRawSettings(): void
     {
         $rows = [self::row(1, 'IMG_1.NEF', 'raw', RawPreviewExtractor::MIME), self::row(2, 'IMG_1.xmp', 'x', 'text/plain')];
@@ -163,23 +192,17 @@ class XmpFolderSyncTest extends TestCase
         $this->assertSame([], XmpFolderSync::plan($rows, self::SETTINGS));
     }
 
-    // ─── valuesToApply() ──────────────────────────────────────────────────────
+    // ─── mergeFromFile() / valuesToApply() ────────────────────────────────────
 
     public function testEmptyFileNeverClearsRatings(): void
     {
-        $xmp = ['rating' => 0, 'label' => null, 'pick' => 'none'];
+        $db = ['rating' => 4, 'color' => 'Red', 'pick' => 'pick'];
 
-        $this->assertNull(XmpFolderSync::valuesToApply($xmp, ['rating' => 4, 'color' => 'Red', 'pick' => 'pick']));
+        $this->assertNull(XmpFolderSync::valuesToApply(self::EMPTY_FILE, $db));
+        $this->assertNull(XmpFolderSync::mergeFromFile(self::EMPTY_FILE, ['rating' => 4, 'label' => 'Red', 'pick' => 'pick'], $db));
     }
 
-    public function testEqualValuesNeedNoWrite(): void
-    {
-        $xmp = ['rating' => 3, 'label' => 'Green', 'pick' => 'none'];
-
-        $this->assertNull(XmpFolderSync::valuesToApply($xmp, ['rating' => 3, 'color' => 'Green', 'pick' => 'none']));
-    }
-
-    public function testFileWinsWhenDifferent(): void
+    public function testLoupeRuleFileWinsWhenDifferent(): void
     {
         $xmp = ['rating' => 0, 'label' => null, 'pick' => 'reject'];
 
@@ -189,14 +212,34 @@ class XmpFolderSyncTest extends TestCase
         );
     }
 
-    public function testFillOnlyKeepsExistingRating(): void
+    public function testFirstContactOnlyFillsGaps(): void
     {
-        $xmp = ['rating' => 5, 'label' => null, 'pick' => 'none'];
+        $file = ['rating' => 5, 'label' => null, 'pick' => 'none'];
 
-        $this->assertNull(XmpFolderSync::valuesToApply($xmp, ['rating' => 0, 'color' => 'Blue', 'pick' => 'none'], true));
+        $this->assertNull(XmpFolderSync::mergeFromFile($file, null, ['rating' => 0, 'color' => 'Blue', 'pick' => 'none']));
         $this->assertSame(
             ['rating' => 5, 'color' => null, 'pick' => 'none'],
-            XmpFolderSync::valuesToApply($xmp, self::EMPTY_DB, true),
+            XmpFolderSync::mergeFromFile($file, null, self::EMPTY_DB),
+        );
+    }
+
+    public function testUnchangedFileValuesKeepNewerStarRateRating(): void
+    {
+        // StarRate hat 4★ (XMP-Schreiben gescheitert), die Datei steht noch auf 2★ —
+        // ein neuer ETag ohne geänderte Bewertung (Keywords, Re-Upload) ändert nichts.
+        $file = ['rating' => 2, 'label' => null, 'pick' => 'none'];
+
+        $this->assertNull(XmpFolderSync::mergeFromFile($file, $file, ['rating' => 4, 'color' => null, 'pick' => 'none']));
+    }
+
+    public function testOnlyChangedFieldsAreTaken(): void
+    {
+        $prev = ['rating' => 2, 'label' => 'Red', 'pick' => 'none'];
+        $file = ['rating' => 2, 'label' => null, 'pick' => 'reject'];   // Farbe entfernt, Reject gesetzt
+
+        $this->assertSame(
+            ['rating' => 4, 'color' => null, 'pick' => 'reject'],
+            XmpFolderSync::mergeFromFile($file, $prev, ['rating' => 4, 'color' => 'Red', 'pick' => 'none']),
         );
     }
 
@@ -210,7 +253,7 @@ class XmpFolderSyncTest extends TestCase
 
         $this->assertSame(1, $changed);
         $this->assertSame(['1' => ['rating' => 0, 'color' => null, 'pick' => 'reject']], $this->written);
-        $this->assertSame([[1, 'j:e1', false]], $this->marked);
+        $this->assertSame([[1, 'j:e1', $this->xmp[1], false]], $this->marked);
     }
 
     public function testNewFileKeepsExistingStarRateRating(): void
@@ -222,7 +265,7 @@ class XmpFolderSyncTest extends TestCase
 
         $this->assertSame(0, $changed);
         $this->assertSame([], $this->written);
-        $this->assertSame([[1, 'j:e1', false]], $this->marked);
+        $this->assertSame([[1, 'j:e1', $this->xmp[1], false]], $this->marked);
     }
 
     public function testChangedFileWins(): void
@@ -230,18 +273,42 @@ class XmpFolderSyncTest extends TestCase
         $this->db['1']  = ['rating' => 2, 'color' => null, 'pick' => 'none'];
         $this->xmp[1] = ['rating' => 5, 'label' => 'Red', 'pick' => 'none'];
 
-        $changed = $this->sync([self::row(1, 'a.jpg', 'e2')], [1 => 'j:e1'])->syncFolder('merlin', $this->folder, false);
+        $changed = $this->sync([self::row(1, 'a.jpg', 'e2')], [1 => self::seen('j:e1', ['rating' => 2, 'label' => null, 'pick' => 'none'])])
+            ->syncFolder('merlin', $this->folder, false);
 
         $this->assertSame(1, $changed);
         $this->assertSame(['1' => ['rating' => 5, 'color' => 'Red', 'pick' => 'none']], $this->written);
-        $this->assertSame([[1, 'j:e2', true]], $this->marked);
+        $this->assertSame([[1, 'j:e2', $this->xmp[1], true]], $this->marked);
+    }
+
+    public function testRowWithoutValuesCountsAsFirstContact(): void
+    {
+        $this->db['1']  = ['rating' => 2, 'color' => null, 'pick' => 'none'];
+        $this->xmp[1] = ['rating' => 5, 'label' => null, 'pick' => 'none'];
+
+        $changed = $this->sync([self::row(1, 'a.jpg', 'e2')], [1 => self::seen('j:e1', null)])
+            ->syncFolder('merlin', $this->folder, false);
+
+        $this->assertSame(0, $changed);
+        $this->assertSame([[1, 'j:e2', $this->xmp[1], true]], $this->marked);
+    }
+
+    public function testRatingArrivingDuringSyncIsNotOverwritten(): void
+    {
+        // Batch sah noch die leere DB; kurz vor dem Schreiben hat jemand 3★ vergeben
+        $this->xmp[1]       = ['rating' => 5, 'label' => null, 'pick' => 'none'];
+        $this->freshDb['1'] = ['rating' => 3, 'color' => null, 'pick' => 'none'];
+
+        $this->assertSame(0, $this->sync([self::row(1, 'a.jpg', 'e1')])->syncFolder('merlin', $this->folder, false));
+        $this->assertSame([], $this->written);
     }
 
     public function testUnchangedFileIsNotRead(): void
     {
-        $this->store->expects($this->never())->method('readMetadata');
+        $this->store->expects($this->never())->method('readMetadataStrict');
 
-        $changed = $this->sync([self::row(1, 'a.jpg', 'e1')], [1 => 'j:e1'])->syncFolder('merlin', $this->folder, false);
+        $changed = $this->sync([self::row(1, 'a.jpg', 'e1')], [1 => self::seen('j:e1', self::EMPTY_FILE)])
+            ->syncFolder('merlin', $this->folder, false);
 
         $this->assertSame(0, $changed);
         $this->assertSame([], $this->marked);
@@ -279,7 +346,8 @@ class XmpFolderSyncTest extends TestCase
 
     public function testRestGoesToBackgroundJob(): void
     {
-        $this->store->expects($this->never())->method('readMetadata');
+        $this->store->expects($this->never())->method('readMetadataStrict');
+        $this->jobList->method('has')->willReturn(false);
         $this->jobList->expects($this->once())->method('add')
             ->with(XmpFolderSyncJob::class, ['user' => 'merlin', 'folder' => 42, 'recursive' => true]);
 
@@ -287,6 +355,14 @@ class XmpFolderSyncTest extends TestCase
             ->syncFolder('merlin', $this->folder, true, 0.0);
 
         $this->assertSame([], $this->marked);
+    }
+
+    public function testPendingJobIsNotQueuedAgain(): void
+    {
+        $this->jobList->method('has')->willReturn(true);
+        $this->jobList->expects($this->never())->method('add');
+
+        $this->sync([self::row(1, 'a.jpg', 'e1')])->syncFolder('merlin', $this->folder, true, 0.0);
     }
 
     public function testUnreadableFileIsRetriedNextTime(): void
@@ -298,6 +374,17 @@ class XmpFolderSyncTest extends TestCase
             ->syncFolder('merlin', $this->folder, false);
 
         $this->assertSame(1, $changed);
-        $this->assertSame([[2, 'j:e2', false]], $this->marked);
+        $this->assertSame([[2, 'j:e2', $this->xmp[2], false]], $this->marked);
+    }
+
+    public function testFileHiddenFromThisUserIsNotMarked(): void
+    {
+        $this->hidden = [1];
+        $this->xmp[1] = ['rating' => 3, 'label' => null, 'pick' => 'none'];
+
+        $changed = $this->sync([self::row(1, 'a.jpg', 'e1')])->syncFolder('merlin', $this->folder, false);
+
+        $this->assertSame(0, $changed);
+        $this->assertSame([], $this->marked);
     }
 }

@@ -96,12 +96,21 @@ class SidecarService implements XmpStore
      */
     public function readMetadata(File $file): array
     {
+        try {
+            return $this->readMetadataStrict($file);
+        } catch (\RuntimeException $e) {
+            $this->logger->warning('StarRate: ' . $e->getMessage());
+            return $this->exifService->readMetadataFromXmp('');
+        }
+    }
+
+    public function readMetadataStrict(File $file): array
+    {
         $sidecar = $this->findSidecar($file);
         try {
             $xmp = $sidecar?->getContent() ?? '';
         } catch (\Exception $e) {
-            $this->logger->warning("StarRate: cannot read sidecar {$sidecar->getName()}: " . $e->getMessage());
-            $xmp = '';
+            throw new \RuntimeException("cannot read sidecar {$sidecar->getName()}: " . $e->getMessage(), 0, $e);
         }
         return $this->exifService->readMetadataFromXmp($xmp);
     }
