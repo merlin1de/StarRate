@@ -74,7 +74,7 @@ class XmpService
   <rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
     <rdf:Description rdf:about=''
       xmlns:xmp='http://ns.adobe.com/xap/1.0/'%PHOTOSHOP_NS%%XMPDM_NS%
-      %RATING_ATTR%%LABEL_ATTR%%PICK_ATTR%>
+      %RATING_ATTR%%LABEL_ATTR%%PICK_ATTR%%DATE_ATTR%>
     </rdf:Description>
   </rdf:RDF>
 </x:xmpmeta>
@@ -97,9 +97,15 @@ XMP;
      * @param string $lang 'en' = Bridge/digiKam-kompatibel (Red/Yellow/…),
      *                     'de' = Lightroom DE-Lokalisierung (Rot/Gelb/…).
      *                     Beeinflusst nur xmp:Label, nicht photoshop:LabelColor.
+     * @param string|null $metadataDate xmp:MetadataDate (ISO 8601), null = weglassen
      */
-    public function buildXmpContent(int $rating, ?string $label, ?string $pick = null, string $lang = self::LABEL_LANG_EN): string
-    {
+    public function buildXmpContent(
+        int $rating,
+        ?string $label,
+        ?string $pick = null,
+        string $lang = self::LABEL_LANG_EN,
+        ?string $metadataDate = null,
+    ): string {
         $ratingAttr = "xmp:Rating=\"{$rating}\"";
 
         if ($label) {
@@ -124,9 +130,11 @@ XMP;
             $xmpDmNs  = '';
         }
 
+        $dateAttr = $metadataDate !== null ? "\n      xmp:MetadataDate=\"{$metadataDate}\"" : '';
+
         $xmp = str_replace(
-            ['%RATING_ATTR%', '%LABEL_ATTR%', '%PICK_ATTR%', '%PHOTOSHOP_NS%', '%XMPDM_NS%'],
-            [$ratingAttr, $labelAttr, $pickAttr, $photoshopNs, $xmpDmNs],
+            ['%RATING_ATTR%', '%LABEL_ATTR%', '%PICK_ATTR%', '%DATE_ATTR%', '%PHOTOSHOP_NS%', '%XMPDM_NS%'],
+            [$ratingAttr, $labelAttr, $pickAttr, $dateAttr, $photoshopNs, $xmpDmNs],
             self::XMP_TEMPLATE
         );
 
