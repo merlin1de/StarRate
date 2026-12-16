@@ -64,6 +64,7 @@ class ShareService
         private readonly NameSorter      $nameSorter,
         private readonly GuestActivityNotifier $guestActivity,
         private readonly IUserManager    $userManager,
+        private readonly ?XmpFolderSync  $xmpFolderSync = null,
     ) {}
 
     // ─── Share erstellen / verwalten ─────────────────────────────────────────
@@ -405,6 +406,9 @@ class ShareService
         $this->nameSorter->sortByName($folders);
 
         if (!empty($images)) {
+            // Bewertungen aus seitdem geänderten Dateien übernehmen (FlashView, Lightroom …)
+            $this->xmpFolderSync?->syncFolder($ownerId, $folder, $recursive);
+
             // Aktuelle NC-Tag-Bewertungen laden
             $fileIds  = array_map(fn($img) => (string) $img['id'], $images);
             $metadata = $this->tagService->getMetadataBatch($fileIds);

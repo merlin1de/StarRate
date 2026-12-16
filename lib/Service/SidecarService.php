@@ -50,7 +50,15 @@ class SidecarService implements XmpStore
      */
     public static function appliesTo(File $file, array $settings): bool
     {
-        return self::hasSidecar($file)
+        return self::appliesToName($file->getMimeType(), $file->getName(), $settings);
+    }
+
+    /**
+     * appliesTo() ohne Node, z.B. für Roh-Zeilen aus dem Filecache.
+     */
+    public static function appliesToName(string $mime, string $name, array $settings): bool
+    {
+        return self::hasSidecarName($mime, $name)
             && !empty($settings['show_raw'])
             && !empty($settings['write_xmp'])
             && !empty($settings['write_raw_sidecar']);
@@ -61,8 +69,13 @@ class SidecarService implements XmpStore
      */
     public static function hasSidecar(File $file): bool
     {
-        return $file->getMimeType() === RawPreviewExtractor::MIME
-            && !in_array(strtolower(pathinfo($file->getName(), PATHINFO_EXTENSION)), self::NO_SIDECAR_EXTENSIONS, true);
+        return self::hasSidecarName($file->getMimeType(), $file->getName());
+    }
+
+    private static function hasSidecarName(string $mime, string $name): bool
+    {
+        return $mime === RawPreviewExtractor::MIME
+            && !in_array(strtolower(pathinfo($name, PATHINFO_EXTENSION)), self::NO_SIDECAR_EXTENSIONS, true);
     }
 
     /**
