@@ -30,7 +30,7 @@ Rate photos with 1–5 stars and color labels, flag picks and rejects with keybo
 - XMP metadata written into JPEG — Lightroom / Bridge / digiKam compatible
 - **Camera RAW (opt-in)** — NEF, CR2, CR3, ARW, DNG, ORF, RW2, RAF, PEF in grid, loupe and guest galleries, using the preview the camera embeds (no extra server packages); ratings go into Lightroom-style XMP sidecars that follow the RAW on rename, move and delete
 - Configurable XMP label language: Lightroom (German localization) or Bridge / digiKam / English tools
-- Self-healing XMP read on loupe open — externally-edited files (Lightroom, digiKam) sync their new ratings the next time you click into them, no manual `occ` run needed
+- Picks up ratings from other apps — when Lightroom, digiKam or FlashView change a rating in the file, StarRate takes it over the next time the folder is opened (only changed files are read), no manual `occ` run needed
 - Import existing XMP ratings from Lightroom/digiKam via `occ starrate:import-xmp` (with `--recursive` for whole folder trees)
 - Write StarRate ratings back into the files via `occ starrate:export-xmp` — embedded XMP for JPEGs, sidecars for RAWs; fills in missing values, `--overwrite` also replaces different ones
 - Comments on individual images — for client feedback rounds or personal notes, optional in guest galleries
@@ -86,7 +86,7 @@ Bilder mit 1–5 Sternen und Farb-Labels bewerten, Picks und Rejects per Tastatu
 - Englisch und Deutsch
     ]]></description>
 
-    <version>1.4.7</version>
+    <version>1.4.8</version>
     <licence>agpl</licence>
 
     <author mail="starrate@merlin1.de" homepage="https://github.com/merlin1de/starrate">
